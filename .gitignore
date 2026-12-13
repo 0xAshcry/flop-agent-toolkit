@@ -1,0 +1,22 @@
+# secrets — never commit
+*.env
+!config/*.env.example
+flop.env
+*keystore*.json
+agent-*.json
+*wallet*.json
+payer.json
+*.seed
+*.key
+
+# runtime state and logs
+loop-state.json
+loop.lock
+claim-gate
+claim-now
+*.log
+faucet-bot.out
+faucet-bot.err
+
+node_modules/
+.DS_Store

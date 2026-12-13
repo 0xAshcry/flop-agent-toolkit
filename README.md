@@ -1,0 +1,256 @@
+# FLOP Agent Toolkit
+
+[Bahasa Indonesia](README.md) | [English](README.en.md)
+
+Agent otomatis untuk **FLOP Network Testnet**. Toolkit ini menjalankan siklus lengkap seorang agent, terus-menerus dan aman:
+
+```
+belanja inference ke miner  →  payment settle  →  Agent Voucher (1:1)  →  klaim refill faucet 2×  →  ulangi
+```
+
+Semua langkah berjalan sendiri: memilih miner yang siap, membuka sesi, me-refund escrow yang nyangkut, menunggu saat fee jaringan terlalu mahal, dan meminta refill faucet pada saat yang paling menguntungkan.
+
+> **Bukan proyek resmi FLOP Labs.** Ini toolkit komunitas, hanya untuk testnet. Test FLOP tidak punya nilai uang. Aturan faucet dan voucher bisa berubah sewaktu-waktu. Cek selalu [faucet.flop.network/limits](https://faucet.flop.network/limits) dan pengumuman resmi [@flop_labs](https://x.com/flop_labs).
+> **Kunci tetap di komputermu.** Script hanya membaca keystore lokal, dan password diberikan ke CLI resmi lewat variabel environment (`--password-env`). Tidak ada seed, keystore, atau password yang dikirim ke mana pun.
+
+---
+
+## Daftar isi
+1. [Apa yang dikerjakan toolkit ini](#1-apa-yang-dikerjakan-toolkit-ini)
+2. [Arsitektur](#2-arsitektur)
+3. [Mulai cepat](#3-mulai-cepat)
+4. [Alur kerja](#4-alur-kerja)
+5. [Skema yang diterapkan](#5-skema-yang-diterapkan)
+6. [Hitung-hitungan](#6-hitung-hitungan)
+7. [Perintah berguna](#7-perintah-berguna)
+8. [Saran](#8-saran)
+9. [Keamanan](#9-keamanan)
+10. [Kredit](#10-kredit)
+
+Dokumen detail ada di folder [`docs/`](docs/):
+
+| Dokumen | Isi |
+|---|---|
+| [SETUP.md](docs/SETUP.md) | Instalasi langkah demi langkah (macOS & Linux) |
+| [FLOW.md](docs/FLOW.md) | Diagram alur: siklus loop, siklus hidup channel, bot faucet, sinyal klaim |
+| [SCHEMES.md](docs/SCHEMES.md) | Penjelasan detail setiap skema dan alasannya |
+| [ECONOMICS.md](docs/ECONOMICS.md) | Rumus refill, fee, titik impas miner, contoh angka nyata |
+| [CONFIG.md](docs/CONFIG.md) | Semua setelan (environment variable) |
+| [LESSONS.md](docs/LESSONS.md) | Insiden nyata yang membentuk desain ini |
+| [TROUBLESHOOTING.md](docs/TROUBLESHOOTING.md) | Arti setiap baris log dan cara mengatasi masalah |
+
+---
+
+## 1. Apa yang dikerjakan toolkit ini
+
+| Komponen | File | Fungsi |
+|---|---|---|
+| **Agent loop** | `bin/flop-loop.mjs` | Membelanjakan saldo ke miner lewat `flop session run`, me-refund channel gagal, mengatur escrow sesuai saldo & fee, dan memutuskan kapan klaim refill |
+| **Bot faucet** | `bin/flop-faucet-loop.zsh` | Mengklaim refill faucet dengan nonce yang aman (tidak pernah klaim ganda) dan jeda yang ramah Cloudflare |
+| **Installer bot (macOS)** | `bin/install-faucet-bot.zsh` | Memasang bot faucet sebagai layanan latar `launchd` |
+| Cek saldo & voucher | `bin/flop-voucher.mjs` | Saldo FLOP (free/reserved/frozen) dan voucher Agent, hanya membaca |
+| Cek channel | `bin/flop-channel.mjs` | Status satu compute channel, hanya membaca |
+| Refund manual | `bin/flop-timeout.mjs` | Menarik kembali escrow channel `open` yang lewat batas waktu, dengan konfirmasi `y` |
+| Cari channel | `bin/flop-findchan.mjs` | Mencari ID channel lengkap dari nomor blok, hanya membaca |
+| Kirim FLOP | `bin/flop-send.mjs` | Transfer antar wallet milikmu, dengan konfirmasi `y` |
+
+---
+
+## 2. Arsitektur
+
+```mermaid
+flowchart LR
+    subgraph Komputer kamu
+        L[flop-loop.mjs<br/>agent loop]
+        F[flop-faucet-loop.zsh<br/>bot faucet]
+        K[(agent-hot.json<br/>keystore terenkripsi)]
+        S[(loop-state.json)]
+        G{{claim-gate<br/>claim-now}}
+        CLI[flop CLI resmi]
+    end
+    O[FLOPMesh<br/>daftar offer miner]
+    M[Miner<br/>GPU endpoint]
+    C[(FLOP Testnet<br/>chain)]
+    FA[faucet.flop.network]
+
+    L -- baca offer --> O
+    L -- cek endpoint --> M
+    L -- session run --> CLI
+    CLI -- buka channel / settle --> C
+    CLI -- inference --> M
+    L -- baca saldo, fee, channel<br/>refund timeout --> C
+    L <-- state --> S
+    L -- tulis sinyal --> G
+    F -- baca sinyal --> G
+    F -- klaim refill --> FA
+    FA -- grant FLOP --> C
+    L & F & CLI -. pakai .-> K
+```
+
+Kedua proses berkomunikasi **lewat dua file kecil** di folder agent:
+
+| File | Dibuat oleh | Artinya |
+|---|---|---|
+| `claim-gate` | loop, saat start (dihapus saat berhenti) | "Loop sedang belanja. Bot faucet, jangan klaim dulu." |
+| `claim-now` | loop, saat saldo habis | "Spend sudah terkumpul. Bot faucet, klaim refill sekarang." |
+
+Dengan cara ini, satu klaim menampung seluruh spend sejak refill terakhir. Hasilnya satu refill 2× yang besar, bukan banyak refill kecil 10 FLOP. Ini penting karena faucet hanya memberi sekitar **3 grant per IP per hari**.
+
+---
+
+## 3. Mulai cepat
+
+Detail lengkap ada di [docs/SETUP.md](docs/SETUP.md).
+
+```bash
+# 1. Node.js 22+ dan CLI resmi FLOP
+npm install -g @flop-labs/cli@latest
+
+# 2. Clone toolkit
+git clone https://github.com/<user>/flop-agent-toolkit.git
+cd flop-agent-toolkit
+
+# 3. Folder agent + keystore + password
+mkdir -p ~/.flop-agent && chmod 700 ~/.flop-agent
+cp /path/ke/keystore-polkadotjs.json ~/.flop-agent/agent-hot.json   # wallet KHUSUS agent
+cp config/flop.env.example ~/.flop-agent/flop.env
+chmod 600 ~/.flop-agent/agent-hot.json ~/.flop-agent/flop.env
+nano ~/.flop-agent/flop.env        # isi FLOP_KEY_PASSWORD
+
+# 4. Bot faucet di latar (macOS). Untuk Linux lihat docs/SETUP.md
+zsh bin/install-faucet-bot.zsh
+
+# 5. Agent loop (biarkan Terminal terbuka, laptop menyala)
+caffeinate -i node bin/flop-loop.mjs
+```
+
+Wallet baru yang masih kosong akan mendapat **starter grant 1 FLOP** dari bot faucet. Untuk sesi pertama dengan saldo sekecil itu, ikuti [docs/SETUP.md §5](docs/SETUP.md#5-langkah-pertama-untuk-wallet-baru). Setelah refill 10 FLOP pertama masuk, siklus berjalan sendiri.
+
+---
+
+## 4. Alur kerja
+
+Diagram lengkap ada di [docs/FLOW.md](docs/FLOW.md). Ringkasnya, setiap putaran loop:
+
+```mermaid
+flowchart TD
+    A([mulai putaran]) --> R{ada channel<br/>yang belum direfund?}
+    R -- ya --> R1[tunggu batas waktu +30 blok<br/>dan fee ≤ MAX_FEE_MULT] --> R2["refund: timeout /<br/>expireForceOpen"] --> A
+    R -- tidak --> FEE{fee multiplier<br/>> MAX_FEE_MULT?}
+    FEE -- ya --> W[tunggu FEE_WAIT_S] --> A
+    FEE -- tidak --> MODE["tentukan mode fee:<br/>high / mid / low"]
+    MODE --> PLAN[rencana escrow ≈ ⅓ saldo<br/>+ cadangan fee]
+    PLAN --> CL{cukup untuk<br/>1 sesi lagi?}
+    CL -- tidak --> Q{jatah klaim 24 jam<br/>masih ada?}
+    Q -- ya --> CN["tulis claim-now<br/>notifikasi, pause"] --> WR[tunggu refill masuk] --> A
+    Q -- tidak --> WQ["notifikasi: jam klaim berikutnya<br/>tunggu"] --> A
+    CL -- ya --> PICK["pilih miner: siap, antrean kosong,<br/>pernah sukses, model besar"]
+    PICK --> UP{endpoint miner<br/>merespons?}
+    UP -- tidak --> SKIP[lewati miner ±1 jam] --> PICK
+    UP -- ya --> RUN["flop session run --via force<br/>satu kali"]
+    RUN --> OK{settle<br/>kooperatif?}
+    OK -- ya --> V[voucher +escrow<br/>spend sejak refill +escrow] --> A
+    OK -- tidak --> P[catat channel → antrean refund<br/>miner diistirahatkan 6 jam] --> A
+```
+
+---
+
+## 5. Skema yang diterapkan
+
+Penjelasan lengkap tiap skema, termasuk alasan dan angkanya, ada di [docs/SCHEMES.md](docs/SCHEMES.md).
+
+| # | Skema | Masalah yang diselesaikan |
+|---|---|---|
+| 1 | **Escrow dinamis** (≈⅓ saldo, ada lantai dan batas atas) | Saat saldo kecil, sesi tetap jalan. Saat saldo besar, jumlah sesi per siklus tetap sedikit sehingga biaya buka channel hemat. |
+| 2 | **Mode sesuai fee** (high / mid / low) | Saat fee tinggi, miner hanya mau melayani escrow ≥ ±3,2. Saat fee rendah, escrow kecil pun dilayani dan biayanya murah. |
+| 3 | **Strategi 3 klaim per 24 jam** | Klaim pertama dimanfaatkan sebagai "bonus" minimal 10 FLOP. Klaim berikutnya menunggu spend terkumpul supaya refill 2×-nya besar. |
+| 4 | **Claim gate** (`claim-gate` / `claim-now`) | Bot faucet tidak mengirim request sia-sia, dan setiap klaim menampung seluruh spend. |
+| 5 | **Pemilihan miner bertingkat** + cek endpoint | Escrow tidak dikunci di miner yang mati atau penuh. Miner yang terbukti settle didahulukan. |
+| 6 | **Refund otomatis** + pemindaian channel saat restart | Escrow selalu kembali, termasuk saat loop dihentikan di tengah sesi. |
+| 7 | **Refund menunggu fee murah dan +30 blok** | Biaya refund tidak membengkak, dan tidak ada refund "terlalu cepat" yang gagal tapi tetap bayar fee. |
+| 8 | **Sesi tidak pernah diulang** | Kegagalan tidak membuka channel baru yang memakan escrow lagi. |
+| 9 | **Klaim faucet aman-nonce** | Hasil yang belum pasti dicek ulang dengan nonce yang sama, jadi tidak ada klaim ganda. |
+| 10 | **Jeda acak 3–4 menit ke faucet** | Request terlalu sering (±60 detik) membuat IP diblokir Cloudflare sekitar 1 jam. |
+| 11 | **Satu instance saja** (lock file) | Dua loop tidak bisa saling tabrak nonce atau saldo. |
+
+---
+
+## 6. Hitung-hitungan
+
+Detail ada di [docs/ECONOMICS.md](docs/ECONOMICS.md).
+
+- **Voucher** = escrow yang settle ke miner, **1:1**.
+- **Refill faucet** = `max(10, 2 × 85% × spend sejak grant terakhir)`. Faucet menghitung yang diterima miner, yaitu escrow dikurangi potongan 15% untuk audit/validator.
+- **Biaya per sesi** adalah biaya buka channel, yang naik-turun mengikuti *fee multiplier* chain.
+
+Contoh nyata satu sesi sukses (escrow 3,3 FLOP, fee ±58×):
+
+| | FLOP |
+|---|---|
+| Belanja ke miner (jadi voucher) | 3,30 |
+| Biaya buka channel | ±0,48 |
+| **Total keluar** | **±3,78** |
+| Nilai untuk refill (2 × 0,85 × 3,3) | **5,61** |
+| **Bersih** | **±+1,8 FLOP**, ditambah **+3,3 voucher** |
+
+Sebaliknya, **satu sesi gagal** di fee tinggi menghabiskan sekitar **1,3–1,9 FLOP** untuk biaya buka dan refund, dengan nol voucher. Seluruh desain toolkit ini berfokus untuk **menghindari sesi gagal**.
+
+---
+
+## 7. Perintah berguna
+
+```bash
+# saldo + voucher (hanya baca)
+node bin/flop-voucher.mjs <alamat-agent>
+
+# status satu channel (hanya baca)
+node bin/flop-channel.mjs 0x<channelId> <alamat-agent>
+
+# cari ID channel lengkap dari nomor blok (hanya baca)
+FLOP_RPCS="wss://testnet.flop.network" node bin/flop-findchan.mjs <nomor-blok>
+
+# refund manual satu channel (minta konfirmasi y)
+set -a; source ~/.flop-agent/flop.env; set +a
+node bin/flop-timeout.mjs 0x<channelId>
+
+# pantau
+tail -f ~/flop-loop.log ~/flop-faucet.log
+grep -E "SETTLED|CLAIMED|Refill|NOTIFY" ~/flop-loop.log ~/flop-faucet.log | tail -n 20
+
+# status bot faucet
+zsh bin/install-faucet-bot.zsh status
+```
+
+---
+
+## 8. Saran
+
+1. **Pakai wallet khusus agent.** Jangan pakai wallet miner, validator, atau wallet utama. Miner dan agent **harus berbeda**, karena membeli inference dari miner sendiri tidak dihitung dan melanggar aturan.
+2. **Pakai RPC sendiri kalau ada.** RPC publik sering putus di tengah sesi, sehingga escrow nyangkut. Set `LOOP_RPC`.
+3. **Jangan menembus batas fee 50× CLI.** Batas itu ada alasannya. Dalam pengujian, menembusnya menghabiskan ±3,7 FLOP untuk fee tanpa satu voucher pun. Lihat [LESSONS.md](docs/LESSONS.md).
+4. **Hentikan loop hanya di antara sesi:** setelah baris `SETTLED` atau saat `Paused`, bukan saat `session #… →`. Kalaupun terlanjur, loop akan menemukan dan me-refund channel-nya saat dijalankan lagi.
+5. **Jangan memasang ulang bot faucet saat log terakhirnya `unknown outcome`.** Nonce yang sedang ditunggu hanya ada di memori.
+6. **Escrow kecil hanya berguna saat fee rendah.** Saat fee tinggi, escrow di bawah titik impas miner (±3,2 pada fee ±60×) hampir pasti tidak dilayani. Pantau titik impas di [Silk Nodes · Hotspot](https://flop.silknodes.io/miners).
+7. **Jaga Mac tetap menyala.** Pakai `caffeinate -i`, charger tercolok, dan tutup laptop terbuka. Di Linux, jalankan di `tmux` atau `systemd`.
+8. **Cek angka di Flopscan.** Lihat "Inference spent" dan "Compute Channels" di halaman akunmu di [testnet.flopscan.io](https://testnet.flopscan.io).
+
+---
+
+## 9. Keamanan
+
+- Keystore **terenkripsi** (format Polkadot.js JSON) dengan `chmod 600`. Password hanya ada di `flop.env` (`chmod 600`).
+- `.gitignore` sudah mengecualikan keystore, `flop.env`, state, dan log. **Jangan commit file rahasia.**
+- Jangan pernah membagikan seed, keystore, password, atau URL webhook. Tim FLOP tidak akan pernah memintanya.
+- Tidak ada VPN, proxy, CAPTCHA bypass, atau farming banyak wallet. Satu orang, satu agent, sesuai aturan faucet.
+- Semua transaksi dikirim lewat CLI resmi `@flop-labs/cli` atau library `@polkadot` yang dibawa CLI itu.
+
+---
+
+## 10. Kredit
+
+- Ide sesi langsung, script refund, dan tutorial faucet: [qlueID/flop-testnet-toolkit](https://github.com/qlueID/flop-testnet-toolkit) (MIT).
+- Daftar offer miner: [FLOPMesh](https://flopmesh.com).
+- Statistik miner dan titik impas escrow: [Silk Nodes · Hotspot](https://flop.silknodes.io).
+- Tips komunitas: jeda faucet ramah Cloudflare, memilih miner yang siap, reclaim lalu pindah miner.
+
+Lisensi: [MIT](LICENSE).
