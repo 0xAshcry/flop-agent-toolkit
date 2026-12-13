@@ -107,7 +107,7 @@ Detail lengkap ada di [docs/SETUP.md](docs/SETUP.md).
 npm install -g @flop-labs/cli@latest
 
 # 2. Clone toolkit
-git clone https://github.com/<user>/flop-agent-toolkit.git
+git clone https://github.com/0xAshcry/flop-agent-toolkit.git
 cd flop-agent-toolkit
 
 # 3. Folder agent + keystore + password

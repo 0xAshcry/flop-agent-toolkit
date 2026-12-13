@@ -29,7 +29,7 @@ The loop and the faucet bot coordinate through two files in the agent folder. `c
 
 ```bash
 npm install -g @flop-labs/cli@latest            # Node.js 22+
-git clone https://github.com/<user>/flop-agent-toolkit.git && cd flop-agent-toolkit
+git clone https://github.com/0xAshcry/flop-agent-toolkit.git && cd flop-agent-toolkit
 mkdir -p ~/.flop-agent && chmod 700 ~/.flop-agent
 cp /path/to/polkadotjs-export.json ~/.flop-agent/agent-hot.json     # a DEDICATED agent wallet
 cp config/flop.env.example ~/.flop-agent/flop.env && chmod 600 ~/.flop-agent/*
