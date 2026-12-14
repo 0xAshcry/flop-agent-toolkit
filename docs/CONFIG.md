@@ -97,7 +97,7 @@ PREFER_MINERS="5Chj3j2q3ewVoe2PBxsmGkhU3BbYyuJ962NAYGZn9n1rM5rB@https://m57.flop
 
 | Opsi | Fungsi |
 |---|---|
-| `--recover 0x<channelId>` | Tambahkan channel ke antrean refund |
+| `--recover 0x<id> [0x<id> …]` | Tambahkan satu atau beberapa channel ke antrean refund. Refund ditunda selama fee refund ≥ 80% escrow-nya. |
 | `--scan-from <blok>` | Pindai blok sejak nomor ini untuk channel milik wallet yang masih terbuka |
 | `--reset-fails` | Lupakan catatan gagal semua miner dan hitungan sesi hari ini (catatan sukses tetap ada) |
 | `--stats` | Tampilkan catatan setiap miner (sukses/gagal, tingkat sukses, terbukti/diistirahatkan), lalu keluar |

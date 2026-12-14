@@ -2,7 +2,7 @@
 // flop-loop.mjs v7 — FLOP Testnet agent: spend → settle → vouchers → 2x faucet refill, in a safe loop.
 //
 //   caffeinate -i node bin/flop-loop.mjs                  (macOS; Ctrl+C is safe: open channels are found again on restart)
-//   node bin/flop-loop.mjs --recover 0x<channelId>        (refund an old stuck channel first)
+//   node bin/flop-loop.mjs --recover 0x<id> [0x<id> …]     (queue old stuck channels for refund)
 //   node bin/flop-loop.mjs --scan-from <block>            (find channels left open by an interrupted run)
 //   node bin/flop-loop.mjs --stats                        (miner track record)
 //   node bin/flop-loop.mjs --reset-fails                  (forget skipped miners and today's session count)
@@ -317,6 +317,12 @@ async function tryRefund(id) {
     return "wait";
   }
   const fee = toF((await tx.paymentInfo(pair)).partialFee.toString());
+  const esc = ch.escrow != null ? toF(ch.escrow) : null;
+  if (esc != null && fee >= esc * 0.8) {
+    // refunding would cost (almost) as much as it frees: wait for cheaper fees
+    logEvery(`small-${id}`, 1800, `refund queue: ${id.slice(0, 12)}… escrow ${esc} but refund fee ~${fee.toFixed(3)} — not worth it yet, waiting for lower fees`);
+    return "wait";
+  }
   const free = await freeBal();
   if (free < fee * 1.1) {
     if (!refundInfo[id]?.noticed || Date.now() - refundInfo[id].noticed > 1800e3) {
@@ -500,7 +506,9 @@ if (readOnly) {
   process.exit(0);
 }
 if (args.includes("--reset-fails")) { st.failed = {}; for (const x of Object.values(st.stats || {})) { x.fail = 0; x.lastFail = 0; } st.count = 0; log("cleared the skipped-miner list and today's session count"); }
-if (recoverArg && /^0x[0-9a-fA-F]{64}$/.test(recoverArg) && !st.pending.includes(recoverArg)) st.pending.push(recoverArg);
+// --recover 0x… [0x… …]: add one or more old channels to the refund queue
+if (recoverArg) for (const id of args.slice(args.indexOf("--recover") + 1).filter((x) => /^0x[0-9a-fA-F]{64}$/.test(x)))
+  if (!st.pending.includes(id)) { st.pending.push(id); log(`--recover: ${id.slice(0, 12)}… queued`); }
 // sessions interrupted by a stop/crash (v6 stored one object, v7 a list)
 const inflight = Array.isArray(st.inflight) ? st.inflight : st.inflight ? [st.inflight] : [];
 const scanArg = args.includes("--scan-from") ? Number(args[args.indexOf("--scan-from") + 1]) : null;
