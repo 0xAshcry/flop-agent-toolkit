@@ -237,6 +237,6 @@ Pengecualian: kalau CLI menolak **sebelum** membuka channel karena fee multiplie
 5. **Cadangan per sesi.** Setiap sesi yang jalan menahan cadangan refund-nya sendiri, jadi saldo selalu cukup untuk me-refund semua channel yang mungkin gagal.
 6. **Model otomatis.** `MODEL_RANK` menentukan model yang dipakai dan urutannya (bawaan 14b → 8b → 4b → 32b-fp8), mengikuti preset komunitas.
 7. **Restart.** Semua sesi yang sedang jalan dicatat (`inflight` berupa daftar). Kalau loop dihentikan, start berikutnya memindai blok sejak sesi tertua dan memasukkan channel yang masih terbuka ke antrean.
-8. **Klaim.** Loop hanya meminta refill saat tidak ada sesi yang jalan dan antrean refund kosong, supaya escrow yang kembali tidak dikira refill.
+8. **Klaim.** Loop hanya meminta refill saat tidak ada sesi yang jalan. Antrean refund yang masih menunggu fee murah tidak menahan klaim: escrow yang kembali saat menunggu refill dicatat terpisah, jadi tidak dikira refill.
 
 **Setelan:** `PARALLEL`, `STAGGER_S`, `OPEN_HOLD_S`, `REFUND_POLL_S`, `SESSION_TIMEOUT`, `MODEL_RANK`, `ESCROW_MAX`.

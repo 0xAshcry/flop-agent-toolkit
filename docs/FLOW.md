@@ -41,7 +41,7 @@ flowchart TD
     F -- ya --> FW[tunggu FEE_WAIT_S] --> S
     F -- tidak --> MD["mode fee:<br/>high > 45× · mid 20–45× · low < 20×"]
     MD --> PL["escrow = min(⅓ saldo, maks yang terjangkau)<br/>lantai sesuai mode, batas ESCROW_MAX<br/>cadangan ditahan per sesi yang jalan"]
-    PL --> NEED{"perlu klaim?<br/>(hanya saat tidak ada sesi jalan<br/>dan antrean refund kosong)"}
+    PL --> NEED{"perlu klaim?<br/>(hanya saat tidak ada<br/>sesi yang jalan)"}
     NEED -- ya --> CN[tulis claim-now<br/>notifikasi · pause] --> S
     NEED -- tidak --> CAP{sesi hari ini<br/>< MAX_SESSIONS_PER_DAY?}
     CAP -- tidak --> CW[tunggu hari UTC berikutnya] --> S

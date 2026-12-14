@@ -555,10 +555,8 @@ for (;;) {
     const spentSince = st.spentSinceClaim || 0;
     const cantAfford = escrowPlan < floor;
     if (running.size > 0 && (cantAfford || st.lowSince != null)) { await sleep(15); continue; }   // let running sessions finish first
-    if (cantAfford && st.lowSince == null && st.pending.length) {
-      logEvery("waitrefund", 900, `balance ${free.toFixed(2)} too low for a ${floor}+ FLOP session — waiting for ${st.pending.length} refund(s) before asking the faucet`);
-      await sleep(60); continue;
-    }
+    // refunds still queued (e.g. waiting for cheap fees) do not block the claim: a refund that lands while
+    // waiting for the refill raises lowSince by its escrow, so it is never mistaken for the refill
     // claim strategy: (a) cannot afford one more session, or (b) first claim of the day with a small
     // balance and little spend, where the 10-FLOP minimum is worth more than 2x the spend
     const earlyBonus = running.size === 0 && st.claims.length === 0 && spentSince >= 0.5 && Math.floor(2 * PAID_SHARE * spentSince) < 10 && free < EARLY_CLAIM_BELOW;
