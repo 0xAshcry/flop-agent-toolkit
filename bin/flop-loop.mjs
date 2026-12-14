@@ -1,25 +1,26 @@
 #!/usr/bin/env node
-// flop-loop.mjs — FLOP Testnet agent: spend → settle → vouchers → 2x faucet refill, in a safe loop.
+// flop-loop.mjs v7 — FLOP Testnet agent: spend → settle → vouchers → 2x faucet refill, in a safe loop.
 //
-//   caffeinate -i node bin/flop-loop.mjs                  (macOS; stop with Ctrl+C between sessions)
+//   caffeinate -i node bin/flop-loop.mjs                  (macOS; Ctrl+C is safe: open channels are found again on restart)
 //   node bin/flop-loop.mjs --recover 0x<channelId>        (refund an old stuck channel first)
 //   node bin/flop-loop.mjs --scan-from <block>            (find channels left open by an interrupted run)
+//   node bin/flop-loop.mjs --stats                        (miner track record)
 //   node bin/flop-loop.mjs --reset-fails                  (forget skipped miners and today's session count)
 //
-// One cycle (details and diagrams: docs/FLOW.md, docs/ECONOMICS.md):
-//   1. Refund first: any channel from an earlier session that is still open (timeout) or never acked
-//      (expireForceOpen) is refunded once its deadline has passed and fees are acceptable.
-//   2. Fee mode: read the chain fee multiplier. Above MAX_FEE_MULT: wait. high / mid / low mode sets the
-//      minimum escrow (miners only serve big escrows when fees are high) and the refund reserve.
-//   3. Plan: escrow ≈ ESCROW_FRAC of the free balance (floor by mode, cap ESCROW_MAX), keeping a reserve.
-//   4. Claim strategy: when one more session is not affordable (or for the first claim of the day while
-//      the 10-FLOP minimum is worth more than 2x the spend), pause and create <agent dir>/claim-now so
-//      the faucet bot claims the refill; resume when it arrives. Max MAX_CLAIMS_24H refills per 24 h.
-//   5. Pick a miner: FLOPMesh offers that are routable, fit capacity and have a free slot; miners that
-//      settled for you first, then bigger models, emptier queues, PREFER_MINERS; never OWN_MINERS;
-//      the miner endpoint must answer before any escrow is locked.
-//   6. Run ONE `flop session run --via force`. Cooperative settle = success. Anything else: the channel
-//      is remembered (also across restarts) and refunded in step 1. A session is never re-run.
+// What runs (details and diagrams: docs/FLOW.md, docs/SCHEMES.md):
+//   • Scheduler: starts up to PARALLEL sessions at the same time, at least STAGGER_S apart, each on a
+//     different miner (sharding). Before each start: fee gate (wait above MAX_FEE_MULT), fee mode,
+//     escrow plan (≈ ESCROW_FRAC of the balance, floor by mode, cap ESCROW_MAX, reserve per open session),
+//     claim strategy (3 refills / 24 h, refill = floor(2 × settled escrow)).
+//   • Sessions: one `flop session run --via force` each, killed after SESSION_TIMEOUT. Cooperative settle =
+//     success. Anything else: the channel goes to the refund queue and the slot is free again at once.
+//   • Refunder (in the background): refunds queued channels (timeout / expireForceOpen) once their deadline
+//     has passed and fees are acceptable. A channel that disappears before we refund it is classified from
+//     its chain events: refunded by someone else, or LATE SETTLED by the miner (counted as spend).
+//   • Transactions from this wallet are serialized (session open and refunds never sign at the same moment),
+//     so parallel sessions do not collide on the account nonce.
+//   • Miners: FLOPMesh offers, models ranked by MODEL_RANK (auto: 14b → 8b → 4b → 32b-fp8), proven miners
+//     first, probe escrow for untested ones, never OWN_MINERS, endpoint must answer before escrow is locked.
 //
 // Settings: environment or <agent dir>/flop.env (see docs/CONFIG.md). The keystore password is only
 // passed to the CLI through --password-env. State: <agent dir>/loop-state.json. Log: ~/flop-loop.log.
@@ -29,6 +30,7 @@ import { execSync, spawn } from "node:child_process";
 import { readFileSync, writeFileSync, appendFileSync, existsSync, unlinkSync } from "node:fs";
 import { homedir } from "node:os";
 
+const VERSION = "v7";
 const HOME = homedir();
 const AGENT_DIR = process.env.FLOP_AGENT_DIR || `${HOME}/.flop-agent`;
 // ---------- settings ----------
@@ -43,20 +45,23 @@ function loadEnvFile(p) {
 loadEnvFile(process.env.ENVFILE || `${AGENT_DIR}/flop.env`);
 const E = (k, d) => process.env[k] ?? d;
 const KEYSTORE = E("LOOP_KEYSTORE", `${AGENT_DIR}/agent-hot.json`);
+const PARALLEL = Math.max(1, Number(E("PARALLEL", "2")));           // sessions running at the same time
+const STAGGER_S = Number(E("STAGGER_S", "60"));                     // min gap between two session starts
+const OPEN_HOLD_S = Number(E("OPEN_HOLD_S", "30"));                 // after a start, no other tx from this wallet for this long
 const ESCROW_MIN = Number(E("ESCROW_MIN", "0.5"));      // absolute floor: >= 0.5 so a settle counts for the faucet refill
-const ESCROW_MAX = Number(E("ESCROW_MAX", "10"));       // hard cap per session
+const ESCROW_MAX = Number(E("ESCROW_MAX", "6"));        // hard cap per session (preset data: 6 is cheaper per voucher than 2, and a failure costs less than 10)
 const RESERVE = Number(E("RESERVE", "0.8"));            // minimum kept free for open fee + a possible refund fee
 const STOP_PCT = Number(E("STOP_PCT", "0"));            // optional extra pause at or below this % of the last high (0 = off)
 const MAX_TOKENS = E("MAX_TOKENS", "120");
-const MAX_DURATION = E("MAX_DURATION", "300");
-const MAX_PER_DAY = Number(E("MAX_SESSIONS_PER_DAY", "20"));
-const GAP_S = Number(E("GAP_SECONDS", "90"));           // pause between sessions
+const MAX_DURATION = E("MAX_DURATION", "300");          // channel SLA passed to the CLI
+const SESSION_TIMEOUT = Math.max(Number(E("SESSION_TIMEOUT", "600")), Number(MAX_DURATION) + 60);   // kill the CLI after this
+const MAX_PER_DAY = Number(E("MAX_SESSIONS_PER_DAY", "60"));
 const FAIL_COOLDOWN_H = Number(E("FAIL_COOLDOWN_H", "6"));          // unproven miner that failed: skip this long
 const PROVEN_COOLDOWN_MIN = Number(E("PROVEN_COOLDOWN_MIN", "30"));  // proven miner that failed once: short break
 const PROVEN_MIN_OK = Number(E("PROVEN_MIN_OK", "2"));               // settles needed to count as proven …
 const PROVEN_MIN_RATE = Number(E("PROVEN_MIN_RATE", "0.6"));         // … with at least this success rate
 const PROBE_ESCROW = Number(E("PROBE_ESCROW", "0"));                 // escrow for untested miners (0 = mode floor)
-const MAX_FEE_MULT = Number(E("MAX_FEE_MULT", "30"));
+const MAX_FEE_MULT = Number(E("MAX_FEE_MULT", "30"));               // wait while the chain fee multiplier is above this
 // fee modes: minimum escrow and refund reserve depend on how expensive the chain is right now
 const HIGH_FEE = Number(E("HIGH_FEE", "45"));        // above this: miners only serve big escrows
 const LOW_FEE = Number(E("LOW_FEE", "20"));          // below this: small escrows are fine and fees are cheap
@@ -66,8 +71,11 @@ const ESCROW_FRAC = Number(E("ESCROW_FRAC", "0.33"));      // escrow per session
 const PAID_SHARE = Number(E("PAID_SHARE", "1"));      // observed: refill = floor(2 × settled escrow), no 15% cut
 const MAX_CLAIMS_24H = Number(E("MAX_CLAIMS_24H", "3"));    // faucet allows ~3 grants per IP per day
 const EARLY_CLAIM_BELOW = Number(E("EARLY_CLAIM_BELOW", "15")); // small balance: take the 10-FLOP minimum early
-const BIG_MODEL_FIRST = E("BIG_MODEL_FIRST", "1") !== "0";   // prefer qwen3-32b over 14b over 8b when offered
-const FEE_WAIT_S = Number(E("FEE_WAIT_S", "60"));       // how often to re-check the fee multiplier (own RPC, not the faucet)  // wait while the chain fee multiplier is above this (CLI refuses > 50x)
+// model ranking ("auto"): earlier = preferred. Offers for models not in the list are skipped (empty list = any model).
+const MODEL_RANK = E("MODEL_RANK", "qwen/qwen3-14b,qwen/qwen3-8b,qwen/qwen3-4b,qwen/qwen3-32b-fp8")
+  .split(/[\s,]+/).map((s) => s.trim().toLowerCase()).filter(Boolean);
+const FEE_WAIT_S = Number(E("FEE_WAIT_S", "60"));       // how often to re-check the fee multiplier (own RPC, not the faucet)
+const REFUND_POLL_S = Number(E("REFUND_POLL_S", "30")); // how often the refunder looks at queued channels
 const RPC = E("LOOP_RPC", "wss://testnet.flop.network");   // your own RPC node is faster and more reliable
 const RPC_FALLBACK = E("LOOP_RPC_FALLBACK", "");
 const OFFERS_URL = E("OFFERS_URL", "https://flopmesh.com/api/session-offers");
@@ -86,12 +94,13 @@ const PROMPTS = [
   "Give 3 short tips for writing clear technical documentation.",
   "Summarize in 3 sentences why verifiable AI inference matters.",
   "Explain in 3 sentences what a validator does in a proof-of-stake network.",
-  "List 3 practical uses of a 14B language model for a small business.",
+  "List 3 practical uses of a small language model for a small business.",
 ];
 
 if (!process.env.FLOP_KEY_PASSWORD) { console.error(`FLOP_KEY_PASSWORD not found (env or ${AGENT_DIR}/flop.env)`); process.exit(1); }
 const args = process.argv.slice(2);
 const recoverArg = args.includes("--recover") ? args[args.indexOf("--recover") + 1] : null;
+const readOnly = args.includes("--stats");
 
 // ---------- helpers ----------
 const sleep = (s) => new Promise((r) => setTimeout(r, s * 1000));
@@ -114,19 +123,25 @@ function loadState() {
 }
 function saveState(s) { writeFileSync(STATE_FILE, JSON.stringify(s, null, 1)); }
 const today = () => new Date().toISOString().slice(0, 10);
+const throttled = {};                           // log a repeating message at most every `s` seconds
+function logEvery(key, s, msg) { if (!throttled[key] || Date.now() - throttled[key] > s * 1000) { throttled[key] = Date.now(); log(msg); } }
 
 // ---------- single instance ----------
-if (existsSync(LOCK_FILE)) {
-  const pid = Number(readFileSync(LOCK_FILE, "utf8"));
-  let alive = false; try { process.kill(pid, 0); alive = true; } catch {}
-  if (alive) { console.error(`another flop-loop is running (pid ${pid}) — stop it first`); process.exit(1); }
+const running = new Map();   // session id -> { miner, escrow, reserve }
+const busy = new Set();      // miners with a running session (sharding: one session per miner)
+if (!readOnly) {
+  if (existsSync(LOCK_FILE)) {
+    const pid = Number(readFileSync(LOCK_FILE, "utf8"));
+    let alive = false; try { process.kill(pid, 0); alive = true; } catch {}
+    if (alive) { console.error(`another flop-loop is running (pid ${pid}) — stop it first`); process.exit(1); }
+  }
+  writeFileSync(LOCK_FILE, String(process.pid));
+  const cleanup = () => { for (const f of [LOCK_FILE, GATE, CLAIM_NOW]) { try { unlinkSync(f); } catch {} } };
+  writeFileSync(GATE, String(process.pid));
+  process.on("exit", cleanup);
+  process.on("SIGINT", () => { log(`stopped by Ctrl+C (${running.size} session(s) were running — their channels are found again on restart)`); process.exit(0); });
+  process.on("SIGTERM", () => { log("stopped"); process.exit(0); });
 }
-writeFileSync(LOCK_FILE, String(process.pid));
-const cleanup = () => { for (const f of [LOCK_FILE, GATE, CLAIM_NOW]) { try { unlinkSync(f); } catch {} } };
-writeFileSync(GATE, String(process.pid));
-process.on("exit", cleanup);
-process.on("SIGINT", () => { log("stopped by Ctrl+C"); process.exit(0); });
-process.on("SIGTERM", () => { log("stopped"); process.exit(0); });
 
 // ---------- chain ----------
 const root = execSync("npm root -g").toString().trim();
@@ -140,6 +155,7 @@ pair.decodePkcs8(process.env.FLOP_KEY_PASSWORD);
 const ME = pair.address;
 
 let api;
+let connecting = null;
 async function connect() {
   for (const url of [RPC, RPC_FALLBACK].filter(Boolean)) {
     const provider = new WsProvider(url);
@@ -152,7 +168,12 @@ async function connect() {
   }
   throw new Error("no RPC reachable");
 }
-async function ensureApi() { if (!api || !api.isConnected) { try { await api?.disconnect(); } catch {} await connect(); } }
+// scheduler and refunder share one connection: only one of them reconnects at a time
+async function ensureApi() {
+  if (api && api.isConnected) return;
+  if (!connecting) connecting = (async () => { try { await api?.disconnect(); } catch {} await connect(); })().finally(() => { connecting = null; });
+  await connecting;
+}
 const head = async () => (await api.rpc.chain.getHeader()).number.toNumber();
 async function feeMultiplier() {
   try { return Number(BigInt((await api.query.transactionPayment.nextFeeMultiplier()).toString()) * 100n / UNIT) / 100; }
@@ -163,6 +184,9 @@ async function channel(id) {
   const opt = await api.query.computeChannel.channels(id);
   return opt.isNone ? null : opt.unwrap().toJSON();
 }
+// one transaction from this wallet at a time (session opens and refunds), so the account nonce never collides
+let txChain = Promise.resolve();
+function withTx(fn) { const p = txChain.then(fn, fn); txChain = p.catch(() => {}); return p; }
 function sendTx(tx, label) {
   return new Promise((resolve, reject) => {
     let done = false;
@@ -181,103 +205,33 @@ function sendTx(tx, label) {
   });
 }
 
-// ---------- step 1: refund stuck channels ----------
-// a channel we gave up on is gone/closed: did the miner settle it after all (escrow not back)?
-async function settledLate(id) {
-  const meta = st.pendingMeta?.[id];
-  if (!meta) return false;
-  delete st.pendingMeta[id];
-  const free = await freeBal();
-  if (free >= meta.freeAtFail + meta.escrow * 0.5) return false;   // escrow came back: refunded by someone
-  const x = stat(st, meta.miner);
-  x.fail = Math.max(0, x.fail - 1); recordOk(st, meta.miner);
-  st.spent = (st.spent || 0) + meta.escrow;
-  st.spentSinceClaim = (st.spentSinceClaim || 0) + meta.escrow;
-  saveState(st);
-  log(`LATE SETTLED ✅ ${meta.escrow} FLOP to ${meta.miner.slice(0, 8)}… (miner closed the channel after the CLI gave up) [${minerTag(st, meta.miner)}] — total spent by this loop ${st.spent.toFixed(2)}`);
-  return true;
-}
-async function recover(id) {
-  for (;;) {
-    await ensureApi();
-    const ch = await channel(id);
-    if (!ch) {
-      if (!(await settledLate(id))) log(`channel ${id.slice(0, 12)}… closed — nothing to refund`);
-      return true;
-    }
-    if (ch.agent !== ME) { log(`channel ${id.slice(0, 12)}… is not this wallet's — skipping`); return true; }
-    const state = Object.keys(ch.state)[0];
-    const now = await head();
-    let deadline, tx, label;
-    if (/^open$/i.test(state)) {
-      deadline = Number(ch.openedAt) + Number(ch.sla?.maxDuration ?? ch.maxDuration) + 30;   // +30 blocks: a refund sent right at the edge failed with SessionNotExpired and still paid its fee
-      tx = api.tx.computeChannel.timeout(id); label = "timeout";
-    } else if (/pending/i.test(state)) {
-      deadline = Number(ch.openedAt) + Number(api.consts.computeChannel.ackWindow.toString()) + 5;
-      tx = api.tx.computeChannel.expireForceOpen(id); label = "expireForceOpen";
-    } else {
-      // closed / settled / refunded / timedOut … : nothing left to recover on this channel
-      if (!(await settledLate(id)))
-        log(`channel ${id.slice(0, 12)}… is ${state} (escrow ${ch.escrow != null ? toF(ch.escrow) : "?"}) — nothing to refund, free ${(await freeBal()).toFixed(4)}`);
-      return true;
-    }
-    if (now < deadline) {
-      const wait = Math.min(600, (deadline - now) * 2 + 10);
-      log(`channel ${id.slice(0, 12)}… ${state}, escrow ${ch.escrow != null ? toF(ch.escrow) : "?"} — refund possible at block ${deadline} (now ${now}), waiting ${wait}s`);
-      await sleep(wait); continue;
-    }
-    const mult = await feeMultiplier();
-    if (mult != null && mult > MAX_FEE_MULT) {
-      // the escrow is safe and cannot be claimed by the miner any more: refund later, when it is cheap
-      log(`channel ${id.slice(0, 12)}… can be refunded, but fee multiplier is ${mult.toFixed(1)}x > ${MAX_FEE_MULT}x — waiting`);
-      await sleep(Math.max(FEE_WAIT_S, 120)); continue;
-    }
-    const fee = toF((await tx.paymentInfo(pair)).partialFee.toString());
-    const free = await freeBal();
-    if (free < fee * 1.1) {
-      notify(`Refund ${label} needs ~${fee.toFixed(3)} FLOP fee but free balance is ${free.toFixed(3)}. Send ~${(fee * 1.2).toFixed(2)} FLOP to ${ME}. Re-checking every 10 min.`);
-      await sleep(600); continue;
-    }
-    try {
-      const ev = await sendTx(tx, label);
-      if (st.pendingMeta) delete st.pendingMeta[id];
-      log(`refund ${label} finalized for ${id.slice(0, 12)}… events: ${ev.join(",")} — free now ${(await freeBal()).toFixed(4)}`);
-      return true;
-    } catch (e) {
-      log(`refund failed: ${e.message} — retry in 5 min`);
-      await sleep(300);
-    }
-  }
-}
-
-// channels this wallet opened since a given block (used when the CLI did not report one, or after a restart)
-async function findMyChannels(fromBlock) {
-  const to = await head();
+// ---------- chain event scan ----------
+// computeChannel events in [from, to] for which pred(event) is true; 25 blocks in parallel
+async function scanEvents(from, to, pred, label = "") {
   const out = [];
   const blocks = [];
-  for (let b = Math.max(fromBlock, to - 950); b <= to; b++) blocks.push(b);
+  for (let b = Math.max(from, to - 950); b <= to; b++) blocks.push(b);
   const scan = async (b) => {
     try {
       const hash = await api.rpc.chain.getBlockHash(b);
       const events = await api.query.system.events.at(hash);
-      for (const { event } of events) {
-        if (event.section === "computeChannel" && /ForceOpenRequested|ChannelOpened/.test(event.method)
-          && event.data.some((d) => d.toString() === ME)) {
-          const id = event.data[0].toHex();
-          if (!out.includes(id)) out.push(id);
-        }
-      }
+      for (const { event } of events) if (event.section === "computeChannel" && pred(event)) out.push({ block: b, event });
     } catch {}   // pruned or unavailable block
   };
-  for (let i = 0; i < blocks.length; i += 25) {           // 25 blocks in parallel
+  for (let i = 0; i < blocks.length; i += 25) {
     await Promise.all(blocks.slice(i, i + 25).map(scan));
-    if (i % 250 === 0 && blocks.length > 100) log(`  scanned ${Math.min(i + 25, blocks.length)}/${blocks.length} blocks`);
+    if (label && i % 250 === 0 && blocks.length > 100) log(`  ${label}scanned ${Math.min(i + 25, blocks.length)}/${blocks.length} blocks`);
   }
-  return out;
+  return out.sort((a, b) => a.block - b.block);
 }
-async function findOpenedChannel(fromBlock) { return (await findMyChannels(fromBlock)).pop() || null; }
+const hasData = (event, v) => event.data.some((d) => d.toString() === v);
+// channels this wallet opened since a block (optionally only with one miner: parallel sessions use different miners)
+async function findMyChannels(fromBlock, miner = null, label = "") {
+  const hits = await scanEvents(fromBlock, await head(),
+    (ev) => /ForceOpenRequested|ChannelOpened/.test(ev.method) && hasData(ev, ME) && (!miner || hasData(ev, miner)), label);
+  return [...new Set(hits.map((h) => h.event.data[0].toHex()))];
+}
 
-// ---------- step 3: pick an offer ----------
 // ---------- miner track record ----------
 // st.stats[miner] = { ok, fail, lastFail }. Seeded from older state (st.good) on first use.
 function stat(st, m) {
@@ -296,15 +250,115 @@ function cooling(st, m, now = Date.now()) {
 function recordOk(st, m) { const x = stat(st, m); x.ok++; st.good = st.good || {}; st.good[m] = x.ok; }
 function recordFail(st, m) { const x = stat(st, m); x.fail++; x.lastFail = Date.now(); st.failed = st.failed || {}; st.failed[m] = x.lastFail; }
 function minerTag(st, m) { const x = stat(st, m); return `${x.ok}✓/${x.fail}✗${proven(x) ? " proven" : ""}`; }
+function countSettle(st, miner, escrow) {
+  recordOk(st, miner);
+  st.spent = (st.spent || 0) + escrow;
+  st.spentSinceClaim = (st.spentSinceClaim || 0) + escrow;
+  st.models = st.models || {};
+}
 
-// model size from a slug like "qwen/qwen3-32b" -> 32 (bigger models settled more consistently for others)
-const modelSize = (slug) => { const m = String(slug).match(/(\d+(?:\.\d+)?)b\b/i); return m ? Number(m[1]) : 0; };
+// ---------- refunder (background) ----------
+// what happened to a queued channel that disappeared before we refunded it? Look at its chain events.
+async function resolveGone(id) {
+  const meta = st.pendingMeta?.[id];
+  if (!meta) { log(`channel ${id.slice(0, 12)}… closed — nothing to refund`); return; }
+  const now = await head();
+  const ev = await scanEvents(Math.max(meta.lastSeen || meta.startBlock || now - 600, now - 900), now,
+    (e) => hasData(e, id) || (e.data[0] && e.data[0].toHex?.() === id));
+  const names = ev.map((h) => h.event.method);
+  const refunded = names.some((n) => /Refund|TimedOut|Expired/i.test(n));
+  const settled = !refunded && names.some((n) => /Settle|Close|Paid|Finaliz/i.test(n));
+  if (settled) {
+    const x = stat(st, meta.miner);
+    x.fail = Math.max(0, x.fail - 1);
+    if (!x.fail) x.lastFail = 0;   // it did deliver: no cooldown
+    countSettle(st, meta.miner, meta.escrow);
+    if (meta.model) st.models[meta.model] = (st.models[meta.model] || 0) + 1;
+    log(`LATE SETTLED ✅ ${meta.escrow} FLOP to ${meta.miner.slice(0, 8)}… (${names.join(",")}; miner closed the channel after the CLI gave up) [${minerTag(st, meta.miner)}] — total spent by this loop ${st.spent.toFixed(2)}`);
+  } else if (refunded) {
+    if (st.lowSince != null) st.lowSince += meta.escrow;   // escrow back: not a faucet refill
+    log(`channel ${id.slice(0, 12)}… was refunded by someone else (${names.join(",")}) — escrow ${meta.escrow} is back`);
+  } else {
+    log(`channel ${id.slice(0, 12)}… closed, outcome not found in blocks ${meta.lastSeen}–${now} (${names.join(",") || "no events"}) — not counted`);
+  }
+  delete st.pendingMeta[id];
+}
+const refundInfo = {};   // per channel: when to look again, last notice
+// one look at a queued channel: "done" (gone / refunded / not ours) or "wait"
+async function tryRefund(id) {
+  const ch = await channel(id);
+  if (!ch) { await resolveGone(id); return "done"; }
+  if (ch.agent !== ME) { log(`channel ${id.slice(0, 12)}… is not this wallet's — skipping`); return "done"; }
+  const state = Object.keys(ch.state)[0];
+  const now = await head();
+  if (st.pendingMeta?.[id]) st.pendingMeta[id].lastSeen = now;
+  let deadline, tx, label;
+  if (/^open$/i.test(state)) {
+    deadline = Number(ch.openedAt) + Number(ch.sla?.maxDuration ?? ch.maxDuration) + 30;   // +30 blocks: a refund sent right at the edge failed with SessionNotExpired and still paid its fee
+    tx = api.tx.computeChannel.timeout(id); label = "timeout";
+  } else if (/pending/i.test(state)) {
+    deadline = Number(ch.openedAt) + Number(api.consts.computeChannel.ackWindow.toString()) + 5;
+    tx = api.tx.computeChannel.expireForceOpen(id); label = "expireForceOpen";
+  } else {
+    // closed / settled / refunded / timedOut … : nothing left to recover on this channel
+    if (st.pendingMeta?.[id] && /settl|clos|paid/i.test(state)) { await resolveGone(id); return "done"; }
+    log(`channel ${id.slice(0, 12)}… is ${state} (escrow ${ch.escrow != null ? toF(ch.escrow) : "?"}) — nothing to refund`);
+    if (st.pendingMeta) delete st.pendingMeta[id];
+    return "done";
+  }
+  if (now < deadline) {
+    logEvery(`dl-${id}`, 600, `refund queue: ${id.slice(0, 12)}… ${state}, escrow ${ch.escrow != null ? toF(ch.escrow) : "?"} — refund possible at block ${deadline} (now ${now}, ~${Math.round((deadline - now) * 1.9 / 60)} min)`);
+    return "wait";
+  }
+  const mult = await feeMultiplier();
+  if (mult != null && mult > MAX_FEE_MULT) {
+    // the escrow is safe and cannot be claimed by the miner any more: refund later, when it is cheap
+    logEvery(`fee-${id}`, 600, `refund queue: ${id.slice(0, 12)}… can be refunded, but fee multiplier is ${mult.toFixed(1)}x > ${MAX_FEE_MULT}x — waiting`);
+    return "wait";
+  }
+  const fee = toF((await tx.paymentInfo(pair)).partialFee.toString());
+  const free = await freeBal();
+  if (free < fee * 1.1) {
+    if (!refundInfo[id]?.noticed || Date.now() - refundInfo[id].noticed > 1800e3) {
+      refundInfo[id] = { ...(refundInfo[id] || {}), noticed: Date.now() };
+      notify(`Refund ${label} needs ~${fee.toFixed(3)} FLOP fee but free balance is ${free.toFixed(3)}. Send ~${(fee * 1.2).toFixed(2)} FLOP to ${ME}.`);
+    }
+    return "wait";
+  }
+  try {
+    const ev = await withTx(() => sendTx(tx, label));
+    const meta = st.pendingMeta?.[id];
+    if (st.lowSince != null && meta) st.lowSince += meta.escrow;   // escrow back: not a faucet refill
+    if (st.pendingMeta) delete st.pendingMeta[id];
+    log(`refund ${label} finalized for ${id.slice(0, 12)}… events: ${ev.join(",")} — free now ${(await freeBal()).toFixed(4)}`);
+    return "done";
+  } catch (e) {
+    log(`refund ${id.slice(0, 12)}… failed: ${e.message} — retry in 5 min`);
+    refundInfo[id] = { ...(refundInfo[id] || {}), retryAt: Date.now() + 300e3 };
+    return "wait";
+  }
+}
+async function refunder() {
+  for (;;) {
+    try {
+      await ensureApi();
+      for (const id of [...st.pending]) {
+        if (refundInfo[id]?.retryAt > Date.now()) continue;
+        if ((await tryRefund(id)) === "done") { st.pending = st.pending.filter((x) => x !== id); delete refundInfo[id]; saveState(st); }
+      }
+    } catch (e) { log(`refunder: ${e.message || e} — retry`); }
+    await sleep(REFUND_POLL_S);
+  }
+}
+
+// ---------- pick an offer ----------
+const modelRank = (slug) => { if (!MODEL_RANK.length) return 0; const i = MODEL_RANK.indexOf(String(slug).toLowerCase()); return i; };
 // is the miner's session endpoint answering at all? (any HTTP reply counts; timeout / DNS / refused do not)
 async function endpointUp(url) {
   try { await fetch(url, { method: "GET", signal: AbortSignal.timeout(6000), headers: { "user-agent": "flop-loop" } }); return true; }
   catch { return false; }
 }
-async function pickOffer(st, plan) {
+async function pickOffer(st, plan, busy) {
   const r = await fetch(OFFERS_URL, { headers: { "user-agent": "flop-loop" } });
   const j = await r.json();
   const list = Array.isArray(j) ? j : (j.offers || j.data || []);
@@ -316,20 +370,22 @@ async function pickOffer(st, plan) {
     const base = proven(x) ? plan.escrow : Math.min(plan.escrow, Math.max(plan.floor, PROBE_ESCROW || 0));
     return Math.max(base, Math.ceil(minE * 100) / 100);
   };
+  const usable = (miner, model) => miner && miner.length === 48 && !OWN_MINERS.has(miner) && !busy.has(miner)
+    && !cooling(st, miner, now) && modelRank(model) >= 0;
   for (const o of list) {
     const miner = o.offer?.miner;
-    if (!miner || miner.length !== 48 || OWN_MINERS.has(miner) || cooling(st, miner, now)) continue;
+    if (!usable(miner, o.model_slug)) continue;
     // "ready + queue empty": routable, capacity fits and at least one free slot
     if (!o.capacity_fits || o.routable === false || !o.endpoint || !o.model_slug) continue;
     if (o.capacity_free_slots != null && Number(o.capacity_free_slots) <= 0) continue;
     const minE = Number(BigInt(o.offer.minEscrow) * 10000n / UNIT) / 1e4;
     const escrow = escrowFor(miner, minE);
-    if (escrow > plan.maxEscrow) continue;
+    if (escrow > plan.maxEscrow || escrow > ESCROW_MAX) continue;
     cands.push({ miner, endpoint: o.endpoint, model: o.model_slug, escrow, x: stat(st, miner),
       free: Number(o.capacity_free_slots ?? 1), inFeed: true });
   }
   for (const p of PREFER) {
-    if (OWN_MINERS.has(p.miner) || cooling(st, p.miner, now) || cands.some((c) => c.miner === p.miner)) continue;
+    if (!usable(p.miner, p.model) || cands.some((c) => c.miner === p.miner)) continue;
     // preferred but not in the feed right now: readiness unknown, so it goes after the ready ones
     cands.push({ miner: p.miner, endpoint: p.endpoint, model: p.model, escrow: escrowFor(p.miner, 0), x: stat(st, p.miner), free: 0, inFeed: false });
   }
@@ -339,7 +395,7 @@ async function pickOffer(st, plan) {
     || (proven(a.x) && proven(b.x) ? rate(b.x) - rate(a.x) || b.x.ok - a.x.ok : 0)   // … best record first
     || (a.x.fail > 0) - (b.x.fail > 0)                            // then never-failed before failed-once
     || (b.x.ok > 0) - (a.x.ok > 0)
-    || (BIG_MODEL_FIRST ? modelSize(b.model) - modelSize(a.model) : 0)   // bigger model first (32b > 14b > 8b)
+    || modelRank(a.model) - modelRank(b.model)                    // MODEL_RANK order (14b → 8b → 4b → 32b-fp8)
     || (b.inFeed - a.inFeed) || (b.free - a.free)                 // ready, emptiest queue first
     || rank(a) - rank(b) || a.escrow - b.escrow);
   // check the endpoint answers before locking any escrow; skip dead ones
@@ -351,8 +407,8 @@ async function pickOffer(st, plan) {
   return null;
 }
 
-// ---------- step 4: one session ----------
-function runSession(o, prompt) {
+// ---------- one session ----------
+function runSession(o, prompt, tag) {
   return new Promise((resolve) => {
     const flop = execSync("command -v flop", { shell: "/bin/zsh" }).toString().trim();
     const a = ["--network", "testnet", "--rpc", RPC, "--rpc-timeout", "60000", "session", "run",
@@ -364,8 +420,8 @@ function runSession(o, prompt) {
     let out = "";
     p.stdout.on("data", (d) => { out += d; });
     p.stderr.on("data", (d) => { out += d; });
-    const kill = setTimeout(() => { log("session CLI took too long — stopping it (channel will be refunded)"); p.kill("SIGTERM"); },
-      (Number(MAX_DURATION) + 120) * 1000);
+    const kill = setTimeout(() => { log(`${tag} session CLI passed ${SESSION_TIMEOUT}s — stopping it (channel will be refunded)`); p.kill("SIGTERM"); },
+      SESSION_TIMEOUT * 1000);
     p.on("close", () => {
       clearTimeout(kill);
       let res = {};
@@ -376,43 +432,96 @@ function runSession(o, prompt) {
     });
   });
 }
+let seq = 0;
+let prompts = 0;
+const NOT_MINERS_FAULT = /fee multiplier|priority is too low|outdated|stale|nonce|1010|1014|invalid transaction/i;
+async function session(o, plan, reserve, startBlock) {
+  const sid = ++seq;
+  const tag = `[s${sid}]`;
+  running.set(sid, { miner: o.miner, escrow: o.escrow, reserve });
+  busy.add(o.miner);
+  st.count++;
+  st.inflight = (st.inflight || []).concat({ sid, startBlock, miner: o.miner, escrow: o.escrow });
+  saveState(st);
+  log(`${tag} session #${st.count} today → ${o.endpoint} (${o.miner.slice(0, 8)}…) ${o.model}, escrow ${o.escrow}${o.escrow < plan.escrow ? " (probe)" : ""} [${minerTag(st, o.miner)}] · ${running.size}/${PARALLEL} running`);
+  try {
+    // the CLI signs the channel open in its first seconds: hold the wallet's tx lock meanwhile
+    let done;
+    await withTx(async () => { done = runSession(o, PROMPTS[prompts++ % PROMPTS.length], tag); await sleep(OPEN_HOLD_S); });
+    const { res, raw } = await done;
+    await ensureApi();
+    const msg = (res.message || raw.slice(-300)).replace(/\s+/g, " ");
+    if (res.ok !== false && res.cooperative === true && res.settle_tx) {
+      countSettle(st, o.miner, o.escrow);
+      st.models[o.model] = (st.models[o.model] || 0) + 1;
+      saveState(st);
+      log(`${tag} SETTLED ✅ ${o.escrow} FLOP to ${o.miner.slice(0, 8)}… ${o.model} [${minerTag(st, o.miner)}] tx ${res.settle_tx} — total spent by this loop ${st.spent.toFixed(2)}`);
+      return;
+    }
+    const id = res.channel || (await findMyChannels(startBlock, o.miner))[0] || null;
+    if (!id && NOT_MINERS_FAULT.test(msg)) {
+      // not the miner's fault and nothing was opened: do not count it or skip that miner
+      st.count--; saveState(st);
+      log(`${tag} nothing opened (${msg.slice(0, 140)}) — not counted`);
+      return;
+    }
+    recordFail(st, o.miner);
+    log(`${tag} session not settled (${res.code || "no JSON"}: ${msg.slice(0, 200)})`);
+    if (id) {
+      const ch = await channel(id);
+      if (ch) {
+        if (!st.pending.includes(id)) st.pending.push(id);
+        // remember what we expect, so a late settle (miner closes after the CLI gave up) is counted
+        st.pendingMeta = st.pendingMeta || {};
+        st.pendingMeta[id] = { miner: o.miner, model: o.model, escrow: o.escrow, startBlock, lastSeen: await head() };
+        log(`${tag} channel ${id} holds escrow ${o.escrow} — queued for refund, slot free again [${minerTag(st, o.miner)}]`);
+      } else log(`${tag} channel ${id} already closed`);
+    } else log(`${tag} no channel was opened — nothing locked`);
+  } catch (e) {
+    log(`${tag} error: ${e.message || e} — its channel (if any) is found by the restart scan`);
+  } finally {
+    running.delete(sid); busy.delete(o.miner);
+    st.inflight = (st.inflight || []).filter((x) => x.sid !== sid);
+    saveState(st);
+  }
+}
 
 // ---------- main ----------
 await connect();
 const st = loadState();
 st.pending = st.pending || [];
-if (args.includes("--stats")) {
+if (readOnly) {
   const rows = Object.entries(st.stats || {}).map(([m, x]) => ({ m, ...x, r: rate(x) })).sort((a, b) => b.ok - a.ok || b.r - a.r);
   console.log("miner                                              ok  fail  rate  status");
   for (const x of rows) console.log(`${x.m}  ${String(x.ok).padStart(3)}  ${String(x.fail).padStart(4)}  ${x.r.toFixed(2)}  ${proven(x) ? "proven" : ""}${cooling(st, x.m) ? " cooling" : ""}`);
-  console.log(`spent by loop ${(st.spent || 0).toFixed(2)} · since last refill ${(st.spentSinceClaim || 0).toFixed(2)} · refills 24h ${(st.claims || []).filter((t) => t > Date.now() - 864e5).length}`);
+  const tot = rows.reduce((a, x) => ({ ok: a.ok + x.ok, fail: a.fail + x.fail }), { ok: 0, fail: 0 });
+  console.log(`total ${tot.ok} settled / ${tot.fail} failed (${tot.ok + tot.fail ? Math.round(100 * tot.ok / (tot.ok + tot.fail)) : 0}%) · settles by model ${JSON.stringify(st.models || {})}`);
+  console.log(`spent by loop ${(st.spent || 0).toFixed(2)} · since last refill ${(st.spentSinceClaim || 0).toFixed(2)} · refills 24h ${(st.claims || []).filter((t) => t > Date.now() - 864e5).length} · refund queue ${st.pending.length}`);
   process.exit(0);
 }
 if (args.includes("--reset-fails")) { st.failed = {}; for (const x of Object.values(st.stats || {})) { x.fail = 0; x.lastFail = 0; } st.count = 0; log("cleared the skipped-miner list and today's session count"); }
 if (recoverArg && /^0x[0-9a-fA-F]{64}$/.test(recoverArg) && !st.pending.includes(recoverArg)) st.pending.push(recoverArg);
+// sessions interrupted by a stop/crash (v6 stored one object, v7 a list)
+const inflight = Array.isArray(st.inflight) ? st.inflight : st.inflight ? [st.inflight] : [];
 const scanArg = args.includes("--scan-from") ? Number(args[args.indexOf("--scan-from") + 1]) : null;
-const scanFrom = Number.isFinite(scanArg) && scanArg > 0 ? scanArg : st.inflight?.startBlock;
+const scanFrom = Number.isFinite(scanArg) && scanArg > 0 ? scanArg : inflight.length ? Math.min(...inflight.map((x) => x.startBlock)) : null;
 if (scanFrom) {
   log(`looking for channels opened by this wallet since block ${scanFrom} (a session was interrupted)…`);
-  for (const id of await findMyChannels(scanFrom)) {
-    if ((await channel(id)) && !st.pending.includes(id)) { st.pending.push(id); log(`found still-open channel ${id} — will refund it`); }
+  for (const id of await findMyChannels(scanFrom, null, "")) {
+    if ((await channel(id)) && !st.pending.includes(id)) { st.pending.push(id); log(`found still-open channel ${id} — queued for refund`); }
   }
-  delete st.inflight;
 }
+st.inflight = [];
 saveState(st);
-log(`start — wallet ${ME}, dynamic escrow ≈${Math.round(ESCROW_FRAC * 100)}% of balance (floor ${ESCROW_MIN}/${FLOOR_MID}/${FLOOR_HIGH} by fee mode, cap ${ESCROW_MAX}), reserve ≥${RESERVE}, max fee ${MAX_FEE_MULT}x, ${MAX_CLAIMS_24H} refills/24h`);
+log(`start ${VERSION} — wallet ${ME}, ${PARALLEL} parallel (≥${STAGGER_S}s apart, one per miner), models ${MODEL_RANK.join(" > ") || "any"}, escrow ≈${Math.round(ESCROW_FRAC * 100)}% of balance (floor ${ESCROW_MIN}/${FLOOR_MID}/${FLOOR_HIGH} by fee mode, cap ${ESCROW_MAX}), reserve ≥${RESERVE} per session, max fee ${MAX_FEE_MULT}x, session timeout ${SESSION_TIMEOUT}s, ${MAX_CLAIMS_24H} refills/24h`);
+if (st.pending.length) log(`refund queue: ${st.pending.length} channel(s) — handled in the background`);
 
-let prompts = 0;
-let feeWaitLogged = 0;
+refunder();   // background
+let lastStart = 0;
 for (;;) {
   try {
     await ensureApi();
-    // 1. refunds first
-    while (st.pending.length) {
-      await recover(st.pending[0]);
-      st.pending.shift(); saveState(st);
-    }
-    // 2. fee mode + balance plan
+    // refill arrived?
     let free = await freeBal();
     if (!st.high || free > st.high) st.high = free;
     st.claims = (st.claims || []).filter((t) => t > Date.now() - 24 * 3600e3);
@@ -423,12 +532,12 @@ for (;;) {
       try { unlinkSync(CLAIM_NOW); } catch {}
     }
     saveState(st);
+    if (running.size >= PARALLEL) { await sleep(5); continue; }
+    if (Date.now() - lastStart < STAGGER_S * 1000) { await sleep(5); continue; }
+    // fee gate (running sessions just continue)
     const mult = await feeMultiplier();
     if (mult != null && mult > MAX_FEE_MULT) {
-      if (!feeWaitLogged || Date.now() - feeWaitLogged > 600e3) {
-        log(`chain fee multiplier ${mult.toFixed(1)}x > ${MAX_FEE_MULT}x — re-checking every ${FEE_WAIT_S}s`);
-        feeWaitLogged = Date.now();
-      }
+      logEvery("feegate", 600, `chain fee multiplier ${mult.toFixed(1)}x > ${MAX_FEE_MULT}x — no new sessions, re-checking every ${FEE_WAIT_S}s`);
       await sleep(FEE_WAIT_S); continue;
     }
     const mode = mult == null ? { name: "unknown", floor: FLOOR_MID, resFrac: 0.25 }
@@ -437,15 +546,22 @@ for (;;) {
       : { name: "low", floor: ESCROW_MIN, resFrac: 0.15 };
     const floor = Math.max(ESCROW_MIN, mode.floor);
     const reserveFor = (e) => Math.max(RESERVE, e * mode.resFrac);
-    // biggest escrow we can afford while keeping the reserve, and the target (~1/3 of the balance)
-    const affordMax = Math.floor(Math.min(free - RESERVE, free / (1 + mode.resFrac)) * 100) / 100;
+    // running sessions may still need a refund fee each: keep their reserves aside
+    const held = [...running.values()].reduce((a, r) => a + r.reserve, 0);
+    const avail = free - held;
+    const affordMax = Math.floor(Math.min(avail - RESERVE, avail / (1 + mode.resFrac)) * 100) / 100;
     const target = Math.min(ESCROW_MAX, Math.max(floor, Math.round(free * ESCROW_FRAC * 100) / 100));
     const escrowPlan = Math.min(target, affordMax);
     const spentSince = st.spentSinceClaim || 0;
-    // 3. claim strategy: (a) cannot afford one more session, or (b) first claim of the day with a small
-    //    balance and little spend, where the 10-FLOP minimum is worth more than 2x the spend
     const cantAfford = escrowPlan < floor;
-    const earlyBonus = st.claims.length === 0 && spentSince >= 0.5 && Math.floor(2 * PAID_SHARE * spentSince) < 10 && free < EARLY_CLAIM_BELOW;
+    if (running.size > 0 && (cantAfford || st.lowSince != null)) { await sleep(15); continue; }   // let running sessions finish first
+    if (cantAfford && st.lowSince == null && st.pending.length) {
+      logEvery("waitrefund", 900, `balance ${free.toFixed(2)} too low for a ${floor}+ FLOP session — waiting for ${st.pending.length} refund(s) before asking the faucet`);
+      await sleep(60); continue;
+    }
+    // claim strategy: (a) cannot afford one more session, or (b) first claim of the day with a small
+    // balance and little spend, where the 10-FLOP minimum is worth more than 2x the spend
+    const earlyBonus = running.size === 0 && st.claims.length === 0 && spentSince >= 0.5 && Math.floor(2 * PAID_SHARE * spentSince) < 10 && free < EARLY_CLAIM_BELOW;
     const pctStop = STOP_PCT > 0 && free <= st.high * STOP_PCT / 100;
     if (st.lowSince != null || cantAfford || earlyBonus || pctStop) {
       if (st.claims.length >= MAX_CLAIMS_24H && st.lowSince == null) {
@@ -454,8 +570,8 @@ for (;;) {
           notify(`Balance ${free.toFixed(2)} FLOP, but ${st.claims.length} refills were already claimed in 24h. Next claim from ${nextAt.toISOString().slice(11, 16)} UTC.`);
           st.claimWaitLogged = 1; saveState(st);
         }
-        if (!cantAfford) { /* still able to spend: keep going without a claim */ }
-        else { await sleep(600); continue; }
+        if (cantAfford) { await sleep(600); continue; }
+        // still able to spend: keep going without a claim
       } else {
         if (st.lowSince == null) {
           st.lowSince = free; saveState(st);
@@ -466,54 +582,23 @@ for (;;) {
           notify(`Balance ${free.toFixed(2)} FLOP, spent ${spentSince.toFixed(2)} since last refill — ${why}. Paused, asking the faucet bot for the refill (expect ~${Math.max(10, Math.floor(2 * PAID_SHARE * spentSince))} FLOP).`);
         }
         if (!existsSync(CLAIM_NOW)) writeFileSync(CLAIM_NOW, new Date().toISOString());
-        await sleep(600); continue;
+        await sleep(300); continue;
       }
     }
     // daily session cap
     if (st.day !== today()) { st.day = today(); st.count = 0; saveState(st); }
-    if (st.count >= MAX_PER_DAY) { log(`daily cap ${MAX_PER_DAY} sessions reached — waiting for the next UTC day`); await sleep(1800); continue; }
-    // 4. offer for this plan
+    if (st.count >= MAX_PER_DAY) { logEvery("daycap", 1800, `daily cap ${MAX_PER_DAY} sessions reached — waiting for the next UTC day`); await sleep(300); continue; }
+    // offer for this plan (a miner not already in use by another slot)
     const plan = { escrow: Math.max(floor, Math.round(escrowPlan * 100) / 100), maxEscrow: affordMax, floor };
-    const o = await pickOffer(st, plan);
-    if (!o) { log(`no ready miner for escrow ${plan.escrow}–${plan.maxEscrow} FLOP right now — retry in 5 min`); await sleep(300); continue; }
-    if (free < o.escrow + reserveFor(o.escrow)) { log(`escrow ${o.escrow} + reserve ${reserveFor(o.escrow).toFixed(2)} > free ${free.toFixed(3)} — waiting`); await sleep(600); continue; }
-    log(`plan: fees ${mult != null ? mult.toFixed(1) + "x" : "?"} (${mode.name}), free ${free.toFixed(2)}, escrow ${o.escrow} (target ${target}, max ${affordMax}), reserve ${reserveFor(o.escrow).toFixed(2)}, spent since refill ${spentSince.toFixed(2)}, refills 24h ${st.claims.length}/${MAX_CLAIMS_24H}`);
-    // 4. session
+    const o = await pickOffer(st, plan, busy);
+    if (!o) { logEvery("nooffer", 600, `no ready miner for escrow ${plan.escrow}–${plan.maxEscrow} FLOP right now (${busy.size} in use) — retry in ${busy.size ? 30 : 120}s`); await sleep(busy.size ? 30 : 120); continue; }
+    const reserve = reserveFor(o.escrow);
+    if (avail < o.escrow + reserve) { logEvery("afford", 600, `escrow ${o.escrow} + reserve ${reserve.toFixed(2)} > available ${avail.toFixed(3)} — waiting`); await sleep(60); continue; }
+    log(`plan: fees ${mult != null ? mult.toFixed(1) + "x" : "?"} (${mode.name}), free ${free.toFixed(2)} (held ${held.toFixed(2)}), escrow ${o.escrow} (target ${target}, max ${affordMax}), reserve ${reserve.toFixed(2)}, spent since refill ${spentSince.toFixed(2)}, refills 24h ${st.claims.length}/${MAX_CLAIMS_24H}, refund queue ${st.pending.length}`);
     const startBlock = await head();
-    log(`session #${st.count + 1} today → ${o.endpoint} (${o.miner.slice(0, 8)}…) ${o.model}, escrow ${o.escrow}${o.escrow < plan.escrow ? " (probe)" : ""}, free ${free.toFixed(3)} [${minerTag(st, o.miner)}]`);
-    st.count++; st.inflight = { startBlock, miner: o.miner }; saveState(st);
-    const { res, raw } = await runSession(o, PROMPTS[prompts++ % PROMPTS.length]);
-    await ensureApi();
-    delete st.inflight;
-    if (res.ok !== false && res.cooperative === true && res.settle_tx) {
-      recordOk(st, o.miner);
-      st.spent = (st.spent || 0) + o.escrow;
-      st.spentSinceClaim = (st.spentSinceClaim || 0) + o.escrow;
-      saveState(st);
-      log(`SETTLED ✅ ${o.escrow} FLOP to ${o.miner.slice(0, 8)}… [${minerTag(st, o.miner)}] tx ${res.settle_tx} — total spent by this loop ${st.spent.toFixed(2)}`);
-    } else if (/fee multiplier/i.test(res.message || raw) && !res.channel) {
-      // not the miner's fault and nothing was opened: do not count it or skip that miner
-      st.count--; saveState(st);
-      log(`fee multiplier too high, nothing opened — re-checking every ${FEE_WAIT_S}s (${(res.message || "").slice(0, 120)})`);
-      await sleep(FEE_WAIT_S); continue;
-    } else {
-      recordFail(st, o.miner);
-      const id = res.channel || await findOpenedChannel(startBlock);
-      log(`session not settled (${res.code || "no JSON"}: ${(res.message || raw.slice(-200)).replace(/\s+/g, " ").slice(0, 200)})`);
-      if (id) {
-        const ch = await channel(id);
-        if (ch) {
-          st.pending.push(id);
-          // remember what we expect, so a late settle (miner closes after the CLI gave up) is counted
-          st.pendingMeta = st.pendingMeta || {};
-          st.pendingMeta[id] = { miner: o.miner, escrow: o.escrow, freeAtFail: await freeBal() };
-          log(`channel ${id} still holds escrow — will refund it before anything else [${minerTag(st, o.miner)}]`);
-        }
-        else log(`channel ${id} already closed`);
-      } else log("no channel was opened — nothing locked");
-      saveState(st);
-    }
-    await sleep(GAP_S);
+    lastStart = Date.now();
+    session(o, plan, reserve, startBlock);   // not awaited: runs next to the others
+    await sleep(OPEN_HOLD_S + 5);             // let the channel open finalize before the next balance read
   } catch (e) {
     log(`error: ${e.message || e} — retry in 2 min`);
     await sleep(120);

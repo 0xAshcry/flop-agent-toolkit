@@ -42,7 +42,7 @@ For a brand-new wallet (1 FLOP starter grant), run the first session with `RESER
 
 ## Schemes (details: [docs/SCHEMES.md](docs/SCHEMES.md))
 
-1. **Dynamic escrow:** about ⅓ of the free balance, with a floor that depends on the fee mode and a cap of 10.
+1. **Dynamic escrow:** about ⅓ of the free balance, with a floor that depends on the fee mode and a cap of 6 (v7; 10 before).
 2. **Fee modes:** above 45× fees, miners only serve escrows of about 3.3 or more (their break-even). Between 20 and 45×, the floor is 1.5. Below 20×, it is 0.5. Above `MAX_FEE_MULT` (30 by default), the loop waits.
 3. **Three claims per 24 h:** the first claim can be an early "bonus" claim (the 10 FLOP minimum is more than 2× a small spend). Later claims wait until spend has been collected, to get the largest 2× refill.
 4. **Claim gate** between the loop and the faucet bot.
@@ -53,6 +53,7 @@ For a brand-new wallet (1 FLOP starter grant), run the first session with `RESER
 9. **Nonce-safe faucet claims.**
 10. **Polite faucet timing:** about 60 s retries got IPs blocked by Cloudflare.
 11. **Single instance lock** and a daily session cap.
+12. **Parallel sessions (v7):** up to `PARALLEL` sessions at once (default 2), each on a different miner, models ranked by `MODEL_RANK` (14b → 8b → 4b → 32b-fp8). Failed channels go to a background refund queue, so a failure no longer blocks the loop for ~20 minutes. Wallet transactions are serialized so parallel sessions never collide on the nonce.
 
 ## Numbers (details: [docs/ECONOMICS.md](docs/ECONOMICS.md))
 

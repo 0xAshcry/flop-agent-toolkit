@@ -13,6 +13,7 @@ Setiap skema di bawah lahir dari masalah nyata saat menjalankan agent di FLOP Te
 - [9. Klaim faucet aman-nonce](#9-klaim-faucet-aman-nonce)
 - [10. Jeda faucet ramah Cloudflare](#10-jeda-faucet-ramah-cloudflare)
 - [11. Satu instance dan batas harian](#11-satu-instance-dan-batas-harian)
+- [12. Sesi paralel dan antrean refund di latar belakang (v7)](#12-sesi-paralel-dan-antrean-refund-di-latar-belakang-v7)
 
 ---
 
@@ -134,7 +135,7 @@ Pengaman tambahan:
 6. **Urutan:**
    1. miner terbukti, yang tingkat suksesnya paling tinggi lebih dulu,
    2. miner yang belum pernah gagal sebelum miner yang pernah gagal,
-   3. model lebih besar (`BIG_MODEL_FIRST`),
+   3. urutan model `MODEL_RANK` (v7: 14b → 8b → 4b → 32b-fp8; model lain dilewati),
    4. ada di feed dan antrean paling kosong,
    5. urutan `PREFER_MINERS`,
    6. escrow paling kecil.
@@ -143,7 +144,9 @@ Pengaman tambahan:
 
 Lihat rekam jejak miner kapan saja dengan `node bin/flop-loop.mjs --stats`.
 
-**Setelan:** `OFFERS_URL`, `PREFER_MINERS`, `OWN_MINERS`, `FAIL_COOLDOWN_H`, `PROVEN_COOLDOWN_MIN`, `PROVEN_MIN_OK`, `PROVEN_MIN_RATE`, `PROBE_ESCROW`, `BIG_MODEL_FIRST`.
+**Settle terlambat di v7** tidak lagi ditebak dari saldo (dengan sesi paralel, saldo berubah karena sesi lain). Loop membaca event channel itu di chain: `TimedOutRefunded`/`ForceOpenExpired` berarti escrow kembali, event settle/close berarti miner menagih (`LATE SETTLED ✅`).
+
+**Setelan:** `OFFERS_URL`, `PREFER_MINERS`, `OWN_MINERS`, `FAIL_COOLDOWN_H`, `PROVEN_COOLDOWN_MIN`, `PROVEN_MIN_OK`, `PROVEN_MIN_RATE`, `PROBE_ESCROW`, `MODEL_RANK`.
 
 ---
 
@@ -154,7 +157,7 @@ Lihat rekam jejak miner kapan saja dengan `node bin/flop-loop.mjs --stats`.
 **Cara kerja.**
 - Setelah sesi tidak settle, ID channel diambil dari output CLI. Kalau tidak ada, loop **memindai blok sejak sesi dimulai** dan mencari event `ForceOpenRequested`/`ChannelOpened` milik wallet ini.
 - Sebelum `session run`, loop menyimpan `inflight = { startBlock }` ke `loop-state.json`. Kalau loop mati di tengah sesi, saat start berikutnya loop memindai dari blok itu (25 blok paralel) dan memasukkan channel yang masih terbuka ke antrean refund.
-- Antrean refund selalu diproses **sebelum** sesi baru. Statusnya disimpan di file, jadi tetap ada walaupun loop di-restart.
+- Antrean refund disimpan di file, jadi tetap ada walaupun loop di-restart. Sampai v6 antrean diproses **sebelum** sesi baru; sejak v7 diproses **di latar belakang** (lihat §12).
 - `open` direfund dengan `computeChannel.timeout`, sedangkan `pendingAck` direfund dengan `computeChannel.expireForceOpen`. Yang kedua lebih murah.
 
 **Opsi:** `--scan-from <blok>`, `--recover 0x<channelId>`.
@@ -217,5 +220,23 @@ Pengecualian: kalau CLI menolak **sebelum** membuka channel karena fee multiplie
 ## 11. Satu instance dan batas harian
 
 - `loop.lock` berisi PID. Kalau loop kedua dijalankan selagi yang pertama masih hidup, loop kedua menolak start. Dua loop pada satu wallet akan saling tabrak nonce dan saldo.
-- `MAX_SESSIONS_PER_DAY` (20) menjadi rem darurat kalau ada perilaku tak terduga.
+- `MAX_SESSIONS_PER_DAY` (60 sejak v7) menjadi rem darurat kalau ada perilaku tak terduga.
 - Notifikasi muncul di macOS (`osascript`) dan, kalau diisi, di Discord (`DISCORD_WEBHOOK`) untuk kejadian penting: pause, refill masuk, dan refund yang butuh saldo.
+
+---
+
+## 12. Sesi paralel dan antrean refund di latar belakang (v7)
+
+**Masalah.** Di v6 semuanya berurutan. Satu sesi gagal menahan loop sekitar 20 menit: 7 menit sampai CLI menyerah, lalu 10–12 menit menunggu batas refund dari chain (`pendingAck` + `ackWindow`). Pada 14 Des sore (fee 80–95×), 8 dari 13 sesi gagal, sehingga sebagian besar waktu habis untuk menunggu. Hanya satu model (qwen3-14b) yang dipakai, jadi pilihan miner sedikit.
+
+**Cara kerja.**
+1. **Penjadwal** memulai sampai `PARALLEL` sesi sekaligus, minimal `STAGGER_S` detik terpisah, dan **setiap sesi ke miner berbeda** (sharding).
+2. **Gagal tidak lagi menahan slot.** Channel yang gagal masuk antrean, dan slot langsung dipakai untuk sesi berikutnya.
+3. **Refunder di latar belakang** memeriksa antrean setiap `REFUND_POLL_S` detik dan me-refund channel yang batas waktunya sudah lewat, tetap dengan aturan fee murah dan +30 blok (§7).
+4. **Transaksi wallet diantrekan.** Pembukaan channel (selama `OPEN_HOLD_S` pertama sebuah sesi) dan refund tidak pernah ditandatangani bersamaan, jadi nonce akun tidak bertabrakan.
+5. **Cadangan per sesi.** Setiap sesi yang jalan menahan cadangan refund-nya sendiri, jadi saldo selalu cukup untuk me-refund semua channel yang mungkin gagal.
+6. **Model otomatis.** `MODEL_RANK` menentukan model yang dipakai dan urutannya (bawaan 14b → 8b → 4b → 32b-fp8), mengikuti preset komunitas.
+7. **Restart.** Semua sesi yang sedang jalan dicatat (`inflight` berupa daftar). Kalau loop dihentikan, start berikutnya memindai blok sejak sesi tertua dan memasukkan channel yang masih terbuka ke antrean.
+8. **Klaim.** Loop hanya meminta refill saat tidak ada sesi yang jalan dan antrean refund kosong, supaya escrow yang kembali tidak dikira refill.
+
+**Setelan:** `PARALLEL`, `STAGGER_S`, `OPEN_HOLD_S`, `REFUND_POLL_S`, `SESSION_TIMEOUT`, `MODEL_RANK`, `ESCROW_MAX`.

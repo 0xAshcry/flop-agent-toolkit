@@ -94,3 +94,15 @@ Tingkat sukses per miner:
 | Miner yang baru dicoba (7 miner berbeda) | **0 dari 7** |
 
 Kebocoran terbesar adalah mencoba miner baru dengan escrow besar setiap kali miner andalan sedang diistirahatkan. Ini yang diperbaiki di v6 (lihat [SCHEMES.md §5](SCHEMES.md#5-pemilihan-miner-bertingkat-dan-cek-endpoint)).
+
+## 8. Sore dengan fee tinggi (v6, 14 Des 2026, 09:26–11:42 UTC)
+
+| | Angka |
+|---|---|
+| Fee multiplier | 80–95× |
+| Sesi | 13: 5 settle, 8 gagal |
+| Escrow settle | 30,47 FLOP (termasuk 1 settle terlambat 5,04) |
+| Habis untuk fee | ±23 FLOP |
+| Biaya per voucher | ±1,4–1,5 FLOP (vs ±1,2 pada preset komunitas di escrow 6) |
+
+Pelajarannya: yang paling menentukan efisiensi adalah **fee multiplier saat loop jalan**, bukan desain loop. Di fee 30–40× biaya per kegagalan sekitar ⅓ dari fee 85×. v7 menunggu fee turun (`MAX_FEE_MULT`) dan membatasi escrow ke 6.

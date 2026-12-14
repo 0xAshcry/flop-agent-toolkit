@@ -56,3 +56,7 @@ Setiap insiden di bawah benar-benar terjadi saat membangun toolkit ini di FLOP T
 ## 12. Miner menagih setelah CLI menyerah
 **Kejadian.** Sesi 2,48 FLOP diputus CLI setelah 7 menit. Saat akan direfund, channel sudah `closed` dan escrow tidak kembali, karena miner menyelesaikan dan menagihnya. Faucet menghitungnya dalam refill (16,92 → 33), tapi loop mencatatnya sebagai gagal.
 **Hasil skema (v6).** Deteksi settle terlambat: saldo dibandingkan dengan saat sesi diputus. Kalau escrow tidak kembali, sesi dihitung sukses.
+
+## 13. Fee 80–95×: satu sesi gagal menahan semuanya
+**Kejadian.** 14 Des sore, fee chain naik ke 80–95×. Dari 13 sesi, 5 settle (30,47 FLOP) dan 8 gagal. Sekitar 23 FLOP habis untuk fee buka dan refund. Setiap kegagalan menahan loop ±20 menit karena refund harus menunggu batas waktu chain.
+**Hasil skema (v7).** `MAX_FEE_MULT` bawaan 30 (pakai 50 hanya kalau SDK sudah disesuaikan), `ESCROW_MAX=6`, refund di latar belakang, dan sesi paralel ke miner berbeda. Lihat [SCHEMES.md §12](SCHEMES.md#12-sesi-paralel-dan-antrean-refund-di-latar-belakang-v7).

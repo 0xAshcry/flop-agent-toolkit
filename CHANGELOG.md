@@ -1,5 +1,17 @@
 # Changelog
 
+## 1.2.0 — 2026-12-14 (loop v7)
+- Parallel sessions: `PARALLEL` (default 2) sessions at once, at least `STAGGER_S` apart, one per miner.
+- Background refund queue: a failed channel no longer blocks the loop; the slot is reused at once.
+- Wallet transactions are serialized (`OPEN_HOLD_S` after each session start, refunds in between) to avoid nonce collisions.
+- Refund reserve is held per running session.
+- `MODEL_RANK` replaces `BIG_MODEL_FIRST`: auto model choice 14b → 8b → 4b → 32b-fp8, other models skipped.
+- `SESSION_TIMEOUT` (default 600 s) replaces the fixed `MAX_DURATION`+120 s kill.
+- Late-settle detection reads the channel's chain events instead of guessing from the balance.
+- Defaults: `ESCROW_MAX` 6 (was 10), `MAX_SESSIONS_PER_DAY` 60 (was 20). `GAP_SECONDS` removed.
+- `--stats` shows totals, settles per model and the refund queue; it no longer takes the lock.
+- Docs: SCHEMES §12, LESSONS #13, ECONOMICS §8, CONFIG parallel section.
+
 ## 1.1.0 — 2026-12-14
 - Miner track record (`stats`: ok/fail/last fail) with a smoothed success rate. Proven miners (≥2 settles, ≥60%) get a 30-minute break after a failure instead of 6 hours, and the best record is tried first.
 - Probe escrow: untested miners only get the fee-mode floor escrow. Big escrows go to proven miners only.

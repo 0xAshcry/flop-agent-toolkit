@@ -28,34 +28,32 @@ flowchart LR
 
 ---
 
-## 2. Satu putaran `flop-loop.mjs`
+## 2. Satu putaran `flop-loop.mjs` (v7: penjadwal + refunder)
 
-Setiap putaran memeriksa hal-hal berikut **berurutan**. Kalau satu langkah memutuskan "tunggu", putaran selesai di situ dan dimulai lagi setelah jeda.
+Sejak v7 ada dua proses di dalam loop yang jalan bersamaan. **Penjadwal** memulai sesi baru, sampai `PARALLEL` sesi sekaligus. **Refunder** di latar belakang mengurus antrean channel yang gagal. Kalau satu langkah penjadwal memutuskan "tunggu", putaran selesai dan dimulai lagi setelah jeda, sementara sesi yang sudah jalan tetap berlanjut.
 
 ```mermaid
 flowchart TD
-    S([putaran]) --> P{antrean refund<br/>kosong?}
-    P -- tidak --> RF[[Refund, lihat bagian 4]] --> S
-    P -- ya --> B[baca saldo free<br/>& catat refill yang baru masuk]
-    B --> F{fee multiplier<br/>> MAX_FEE_MULT?}
+    S([putaran penjadwal]) --> B[baca saldo free<br/>& catat refill yang baru masuk]
+    B --> SLOT{sesi jalan < PARALLEL<br/>dan sudah STAGGER_S<br/>sejak sesi terakhir?}
+    SLOT -- tidak --> SW[tunggu 5 detik] --> S
+    SLOT -- ya --> F{fee multiplier<br/>> MAX_FEE_MULT?}
     F -- ya --> FW[tunggu FEE_WAIT_S] --> S
     F -- tidak --> MD["mode fee:<br/>high > 45× · mid 20–45× · low < 20×"]
-    MD --> PL["escrow = min(⅓ saldo, maks yang terjangkau)<br/>lantai sesuai mode, batas ESCROW_MAX<br/>cadangan = max(RESERVE, escrow × %mode)"]
-    PL --> NEED{"perlu klaim?<br/>• escrow < lantai (tak cukup)<br/>• klaim bonus pertama hari itu<br/>• STOP_PCT (opsional)"}
-    NEED -- ya --> QUOTA{refill 24 jam<br/>< MAX_CLAIMS_24H?}
-    QUOTA -- ya --> CN[tulis claim-now<br/>notifikasi · pause 10 menit] --> S
-    QUOTA -- tidak --> QW[notifikasi jam klaim berikutnya<br/>tunggu kalau saldo tak cukup] --> S
+    MD --> PL["escrow = min(⅓ saldo, maks yang terjangkau)<br/>lantai sesuai mode, batas ESCROW_MAX<br/>cadangan ditahan per sesi yang jalan"]
+    PL --> NEED{"perlu klaim?<br/>(hanya saat tidak ada sesi jalan<br/>dan antrean refund kosong)"}
+    NEED -- ya --> CN[tulis claim-now<br/>notifikasi · pause] --> S
     NEED -- tidak --> CAP{sesi hari ini<br/>< MAX_SESSIONS_PER_DAY?}
     CAP -- tidak --> CW[tunggu hari UTC berikutnya] --> S
-    CAP -- ya --> PK[pilih miner<br/>lihat SCHEMES.md §5]
+    CAP -- ya --> PK["pilih miner yang belum dipakai slot lain<br/>MODEL_RANK · rekam jejak · cek endpoint"]
     PK --> NO{ada miner siap?}
-    NO -- tidak --> NW[tunggu 5 menit] --> S
-    NO -- ya --> RUN["catat inflight → flop session run"]
-    RUN --> RES{hasil}
-    RES -- "cooperative + settle_tx" --> OK[SETTLED ✅<br/>miner ditandai 'good'<br/>spend sejak refill += escrow]
-    RES -- "fee multiplier terlalu tinggi,<br/>channel belum dibuka" --> FM[tidak dihitung<br/>miner tidak disalahkan]
-    RES -- lainnya --> BAD[miner diistirahatkan 6 jam<br/>cari channel → antrean refund]
-    OK & FM & BAD --> G[jeda GAP_SECONDS] --> S
+    NO -- tidak --> NW[tunggu 30 detik – 2 menit] --> S
+    NO -- ya --> RUN["mulai sesi di slot baru<br/>(kunci transaksi wallet OPEN_HOLD_S)"] --> S
+    RUN -.-> RES{hasil sesi}
+    RES -- "cooperative + settle_tx" --> OK[SETTLED ✅<br/>spend sejak refill += escrow]
+    RES -- "tidak ada channel dibuka<br/>(fee/nonce)" --> FM[tidak dihitung<br/>miner tidak disalahkan]
+    RES -- lainnya --> BAD[miner diistirahatkan<br/>channel → antrean refund<br/>slot langsung bebas]
+    BAD -.-> RQ[[Refunder latar belakang<br/>tiap REFUND_POLL_S, lihat bagian 4]]
 ```
 
 ---

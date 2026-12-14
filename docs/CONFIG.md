@@ -34,8 +34,8 @@ RPC milik sendiri (`--rpc-methods safe`) jauh lebih stabil untuk sesi panjang. K
 |---|---|---|
 | `ESCROW_FRAC` | `0.33` | Escrow per sesi ≈ porsi ini dari saldo free |
 | `ESCROW_MIN` | `0.5` | Lantai mutlak. Minimal 0,5 supaya settle dihitung faucet. |
-| `ESCROW_MAX` | `10` | Batas atas per sesi |
-| `RESERVE` | `0.8` | Cadangan minimal untuk biaya buka dan refund |
+| `ESCROW_MAX` | `6` | Batas atas per sesi. Data: escrow 6 lebih murah per voucher daripada 2, dan kerugian saat gagal lebih kecil daripada 10. |
+| `RESERVE` | `0.8` | Cadangan minimal untuk biaya buka dan refund, **per sesi yang sedang jalan** (v7) |
 | `FLOOR_MID` | `1.5` | Lantai escrow di mode fee `mid` |
 | `FLOOR_HIGH` | `3.3` | Lantai escrow di mode fee `high` (≈ titik impas miner pada fee ±60×) |
 
@@ -66,7 +66,7 @@ Batas 50× dari CLI resmi ada di SDK (`DEFAULT_SDK_MAX_FEE_MULTIPLIER_RAW`). Men
 | `OFFERS_URL` | `https://flopmesh.com/api/session-offers` | Sumber offer miner |
 | `PREFER_MINERS` | (kosong) | `ss58@https://endpoint@model`, dipisah spasi. Dicoba lebih dulu. |
 | `OWN_MINERS` | (kosong) | Alamat miner milikmu. **Tidak pernah** dipakai. |
-| `BIG_MODEL_FIRST` | `1` | Dahulukan model lebih besar (32b > 14b > 8b) |
+| `MODEL_RANK` | `qwen/qwen3-14b,qwen/qwen3-8b,qwen/qwen3-4b,qwen/qwen3-32b-fp8` | Model yang dipakai, urut dari yang paling diutamakan. Offer model lain dilewati. Kosongkan untuk menerima model apa pun. |
 | `FAIL_COOLDOWN_H` | `6` | Miner **belum terbukti** yang gagal diistirahatkan selama sekian jam |
 | `PROVEN_COOLDOWN_MIN` | `30` | Miner **terbukti** yang gagal hanya diistirahatkan selama sekian menit |
 | `PROVEN_MIN_OK` | `2` | Jumlah settle minimal supaya miner dianggap terbukti … |
@@ -74,8 +74,19 @@ Batas 50× dari CLI resmi ada di SDK (`DEFAULT_SDK_MAX_FEE_MULTIPLIER_RAW`). Men
 | `PROBE_ESCROW` | `0` | Escrow untuk miner belum terbukti. `0` = lantai mode fee (0,5 / 1,5 / 3,3). |
 | `MAX_TOKENS` | `120` | Token jawaban per sesi. Token kecil = cepat dan jarang macet. |
 | `MAX_DURATION` | `300` | Umur channel (detik ≈ blok). Pendek = refund cepat kalau gagal. |
-| `GAP_SECONDS` | `90` | Jeda antar-sesi |
-| `MAX_SESSIONS_PER_DAY` | `20` | Rem darurat |
+| `SESSION_TIMEOUT` | `600` | CLI dihentikan setelah sekian detik (minimal `MAX_DURATION`+60). Lebih panjang = lebih banyak settle yang lambat tertangkap. |
+| `MAX_SESSIONS_PER_DAY` | `60` | Rem darurat (dihitung sendiri oleh loop, bukan aturan resmi) |
+
+## Paralel (v7)
+
+| Variabel | Bawaan | Arti |
+|---|---|---|
+| `PARALLEL` | `2` | Jumlah sesi yang jalan bersamaan, masing-masing ke miner berbeda |
+| `STAGGER_S` | `60` | Jarak minimal antara dua sesi yang dimulai |
+| `OPEN_HOLD_S` | `30` | Setelah sesi dimulai, wallet tidak mengirim transaksi lain selama sekian detik (mencegah tabrakan nonce) |
+| `REFUND_POLL_S` | `30` | Seberapa sering antrean refund di latar belakang dicek |
+
+Mulai dengan `PARALLEL=2`. Semua sesi memakai wallet yang sama, jadi makin banyak sesi paralel, makin besar juga fee yang terbakar kalau beberapa gagal bersamaan.
 
 Contoh `PREFER_MINERS`:
 ```bash
