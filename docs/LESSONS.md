@@ -60,3 +60,7 @@ Setiap insiden di bawah benar-benar terjadi saat membangun toolkit ini di FLOP T
 ## 13. Fee 80–95×: satu sesi gagal menahan semuanya
 **Kejadian.** 14 Des sore, fee chain naik ke 80–95×. Dari 13 sesi, 5 settle (30,47 FLOP) dan 8 gagal. Sekitar 23 FLOP habis untuk fee buka dan refund. Setiap kegagalan menahan loop ±20 menit karena refund harus menunggu batas waktu chain.
 **Hasil skema (v7).** `MAX_FEE_MULT` bawaan 30 (pakai 50 hanya kalau SDK sudah disesuaikan), `ESCROW_MAX=6`, refund di latar belakang, dan sesi paralel ke miner berbeda. Lihat [SCHEMES.md §12](SCHEMES.md#12-sesi-paralel-dan-antrean-refund-di-latar-belakang-v7).
+
+## 14. Channel kecil yang tertahan lebih mahal di-refund daripada isinya
+**Kejadian.** 15 Des dini hari Silk Nodes menunjukkan 10,27 FLOP tertahan di 8 channel, sementara loop hanya melacak 1. Pada fee 94×, biaya refund kedelapannya ±10,6 FLOP, lebih besar dari isinya.
+**Hasil skema (v7.2/v8).** `--recover` menerima banyak ID sekaligus, refund digabung dalam satu `utility.batchAll`, dan refund yang tidak sepadan ditunda sampai fee turun.

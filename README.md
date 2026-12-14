@@ -172,6 +172,7 @@ Penjelasan lengkap tiap skema, termasuk alasan dan angkanya, ada di [docs/SCHEME
 | 9 | **Klaim faucet aman-nonce** | Hasil yang belum pasti dicek ulang dengan nonce yang sama, jadi tidak ada klaim ganda. |
 | 10 | **Jeda acak 3–4 menit ke faucet** | Request terlalu sering (±60 detik) membuat IP diblokir Cloudflare sekitar 1 jam. |
 | 11 | **Satu instance saja** (lock file) | Dua loop tidak bisa saling tabrak nonce atau saldo. |
+| 13 | **Offer bertanda tangan + tracker settle + refund gabungan** (v8) | Lebih sedikit `pendingAck`, miner dipilih dari yang benar-benar sedang settle, dan banyak refund dibayar dengan satu fee. |
 | 12 | **Sesi paralel + refund di latar belakang** (v7) | Sesi gagal tidak lagi menahan loop ±20 menit. Beberapa miner dipakai sekaligus, beberapa model (14b/8b/4b/32b) dipilih otomatis, dan transaksi wallet diantrekan supaya nonce tidak tabrakan. |
 
 ---
@@ -257,6 +258,8 @@ zsh bin/install-faucet-bot.zsh status
 - Ide sesi langsung, script refund, dan tutorial faucet: [qlueID/flop-testnet-toolkit](https://github.com/qlueID/flop-testnet-toolkit) (MIT).
 - Daftar offer miner: [FLOPMesh](https://flopmesh.com).
 - Statistik miner dan titik impas escrow: [Silk Nodes · Hotspot](https://flop.silknodes.io).
+- Offer bertanda tangan, refund gabungan, finalize `Settling`, RPC PublicNode: [khenzarr/flop-agent](https://github.com/khenzarr/flop-agent).
+- Statistik settle per miner: [flop.trackingport.com](https://flop.trackingport.com/api/miners).
 - Tips komunitas: jeda faucet ramah Cloudflare, memilih miner yang siap, reclaim lalu pindah miner.
 
 Lisensi: [MIT](LICENSE).

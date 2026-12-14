@@ -1,5 +1,16 @@
 # Changelog
 
+## 1.3.0 — 2026-12-15 (loop v8)
+- Sessions open with `--via auto` and the official signed-offer indexer (`SESSION_VIA`, `FLOP_INDEXER_URL`); falls back to `--via force` automatically on an older CLI.
+- Public settle tracker (`TRACKER_URL`, default flop.trackingport.com): miners settling right now rank first after your proven ones; untested miners with a poor tracked success rate are skipped; active tracked miners with an endpoint become candidates.
+- `MODEL_RANK` default now 8b → 14b → 4b → 32b-fp8.
+- Batched refunds: due channels go into one `utility.batchAll` (`REFUND_BATCH`, default 16); refunds worth less than ~1.25× their fee share wait; a failed batch falls back to single refunds for 30 min.
+- `Settling` channels are finalized after `challengeEnd` and counted as late settles.
+- `/no_think` hint on Qwen prompts (`NO_THINK`).
+- RPC fallback list with PublicNode; every RPC must report the FLOP Testnet genesis.
+- v7.2: `--recover` takes several channel IDs.
+- Docs: SCHEMES §13, LESSONS #14, CONFIG, credits.
+
 ## 1.2.0 — 2026-12-14 (loop v7)
 - Parallel sessions: `PARALLEL` (default 2) sessions at once, at least `STAGGER_S` apart, one per miner.
 - Background refund queue: a failed channel no longer blocks the loop; the slot is reused at once.

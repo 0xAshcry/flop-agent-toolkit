@@ -14,6 +14,7 @@ Setiap skema di bawah lahir dari masalah nyata saat menjalankan agent di FLOP Te
 - [10. Jeda faucet ramah Cloudflare](#10-jeda-faucet-ramah-cloudflare)
 - [11. Satu instance dan batas harian](#11-satu-instance-dan-batas-harian)
 - [12. Sesi paralel dan antrean refund di latar belakang (v7)](#12-sesi-paralel-dan-antrean-refund-di-latar-belakang-v7)
+- [13. Offer bertanda tangan, tracker settle, refund gabungan (v8)](#13-offer-bertanda-tangan-tracker-settle-refund-gabungan-v8)
 
 ---
 
@@ -240,3 +241,27 @@ Pengecualian: kalau CLI menolak **sebelum** membuka channel karena fee multiplie
 8. **Klaim.** Loop hanya meminta refill saat tidak ada sesi yang jalan. Antrean refund yang masih menunggu fee murah tidak menahan klaim: escrow yang kembali saat menunggu refill dicatat terpisah, jadi tidak dikira refill.
 
 **Setelan:** `PARALLEL`, `STAGGER_S`, `OPEN_HOLD_S`, `REFUND_POLL_S`, `SESSION_TIMEOUT`, `MODEL_RANK`, `ESCROW_MAX`.
+
+---
+
+## 13. Offer bertanda tangan, tracker settle, refund gabungan (v8)
+
+Diadaptasi dari [khenzarr/flop-agent](https://github.com/khenzarr/flop-agent) dan tracker publik [flop.trackingport.com](https://flop.trackingport.com/api/miners).
+
+**Masalah.** Sebagian besar kegagalan v6/v7 adalah `pendingAck`: dengan `--via force`, escrow dikunci dulu dan miner harus `ack`. Kalau miner sibuk atau tidak mau, channel tertahan sampai `ackWindow` lewat. Selain itu, pilihan miner hanya dari feed FLOPMesh tanpa data apakah miner itu benar-benar sedang settle. Refund juga dikirim satu per satu, sehingga 8 channel kecil yang tertahan butuh fee lebih besar dari isinya.
+
+**Cara kerja.**
+1. **`--via auto` + indexer resmi.** CLI mencari offer yang sudah ditandatangani miner (`mailbox.testnet.flop.network`). Channel dari offer itu sudah disetujui miner, jadi tidak ada tahap `pendingAck`. Kalau tidak ada offer yang cocok, CLI jatuh ke `force` seperti sebelumnya.
+2. **Tracker settle.** Setiap 5 menit loop membaca statistik publik: jumlah settle 1 jam terakhir dan tingkat sukses 24 jam per miner.
+   - Urutan pilihan: miner yang terbukti untukmu → miner yang di tracker sedang settle dengan sukses ≥ `TRACK_MIN_RATE` → urutan model.
+   - Miner yang belum terbukti untukmu dan di tracker suksesnya di bawah `TRACK_BAD_RATE` dilewati.
+   - Miner aktif di tracker yang punya endpoint juga ikut jadi kandidat walau tidak ada di FLOPMesh.
+3. **Model 8b didahulukan.** Di tracker, miner 8b dan 4b settle ratusan kali per jam; antreannya lebih lancar daripada 14b.
+4. **Refund gabungan.** Semua channel yang sudah boleh direfund dikirim dalam satu `utility.batchAll` (maks. `REFUND_BATCH`), jadi biaya dasar transaksi dibayar sekali. Channel yang isinya lebih kecil dari ±1,25× bagian fee-nya ditunda. Kalau batch gagal (atomik, gagal semua), loop beralih ke satu per satu selama 30 menit.
+5. **Channel `Settling` difinalisasi.** Kalau miner sudah memulai penutupan, setelah `challengeEnd` loop memanggil `computeChannel.finalize` dan menghitungnya sebagai settle.
+6. **`/no_think`** pada prompt Qwen: jawaban lebih pendek dan cepat.
+7. **RPC cadangan PublicNode** dengan cek genesis.
+
+**Yang sengaja tidak diambil.** Referensi memakai escrow sekecil mungkin (110% dari minimum offer). Di sini refill faucet = 2× escrow yang settle, dan data menunjukkan escrow 6 lebih murah per voucher daripada 2, jadi escrow dinamis (maks. 6) tetap dipakai.
+
+**Setelan:** `SESSION_VIA`, `FLOP_INDEXER_URL`, `TRACKER_URL`, `TRACK_MIN_RATE`, `TRACK_BAD_RATE`, `MODEL_RANK`, `REFUND_BATCH`, `NO_THINK`, `LOOP_RPC_FALLBACK`.

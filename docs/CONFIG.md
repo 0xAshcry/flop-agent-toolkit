@@ -22,7 +22,7 @@ MAX_FEE_MULT=45 ESCROW_FRAC=0.4 caffeinate -i node bin/flop-loop.mjs
 | Variabel | Bawaan | Dipakai oleh |
 |---|---|---|
 | `LOOP_RPC` | `wss://testnet.flop.network` | `flop-loop.mjs` dan CLI di dalamnya |
-| `LOOP_RPC_FALLBACK` | (kosong) | Cadangan saat start `flop-loop.mjs` |
+| `LOOP_RPC_FALLBACK` | `wss://flop-testnet-rpc.publicnode.com` | Cadangan saat start `flop-loop.mjs` (boleh beberapa, pisahkan dengan spasi). Setiap RPC dicek genesis-nya; yang bukan FLOP Testnet dilewati. |
 | `RPCS` | `wss://testnet.flop.network` | Bot faucet. Boleh beberapa, pisahkan dengan spasi. |
 | `FLOP_RPCS` | `wss://testnet.flop.network` | Script bantu (`flop-voucher`, `flop-channel`, `flop-timeout`, `flop-findchan`) |
 
@@ -66,7 +66,7 @@ Batas 50× dari CLI resmi ada di SDK (`DEFAULT_SDK_MAX_FEE_MULTIPLIER_RAW`). Men
 | `OFFERS_URL` | `https://flopmesh.com/api/session-offers` | Sumber offer miner |
 | `PREFER_MINERS` | (kosong) | `ss58@https://endpoint@model`, dipisah spasi. Dicoba lebih dulu. |
 | `OWN_MINERS` | (kosong) | Alamat miner milikmu. **Tidak pernah** dipakai. |
-| `MODEL_RANK` | `qwen/qwen3-14b,qwen/qwen3-8b,qwen/qwen3-4b,qwen/qwen3-32b-fp8` | Model yang dipakai, urut dari yang paling diutamakan. Offer model lain dilewati. Kosongkan untuk menerima model apa pun. |
+| `MODEL_RANK` | `qwen/qwen3-8b,qwen/qwen3-14b,qwen/qwen3-4b,qwen/qwen3-32b-fp8` (v8) | Model yang dipakai, urut dari yang paling diutamakan. Offer model lain dilewati. Kosongkan untuk menerima model apa pun. |
 | `FAIL_COOLDOWN_H` | `6` | Miner **belum terbukti** yang gagal diistirahatkan selama sekian jam |
 | `PROVEN_COOLDOWN_MIN` | `30` | Miner **terbukti** yang gagal hanya diistirahatkan selama sekian menit |
 | `PROVEN_MIN_OK` | `2` | Jumlah settle minimal supaya miner dianggap terbukti … |
@@ -85,6 +85,20 @@ Batas 50× dari CLI resmi ada di SDK (`DEFAULT_SDK_MAX_FEE_MULTIPLIER_RAW`). Men
 | `STAGGER_S` | `60` | Jarak minimal antara dua sesi yang dimulai |
 | `OPEN_HOLD_S` | `30` | Setelah sesi dimulai, wallet tidak mengirim transaksi lain selama sekian detik (mencegah tabrakan nonce) |
 | `REFUND_POLL_S` | `30` | Seberapa sering antrean refund di latar belakang dicek |
+| `REFUND_BATCH` | `16` | Maksimal refund dalam satu `utility.batchAll` (v8). `1` = satu per transaksi. |
+
+## Pembukaan channel dan tracker (v8)
+
+| Variabel | Bawaan | Arti |
+|---|---|---|
+| `SESSION_VIA` | `auto` | `auto`: pakai offer yang ditandatangani miner kalau ada yang cocok, kalau tidak jatuh ke `force`. `offer`: hanya offer bertanda tangan. `force`: perilaku lama (miner harus `ack` dulu). |
+| `FLOP_INDEXER_URL` | `https://mailbox.testnet.flop.network` | Indexer offer resmi untuk `--via auto/offer` |
+| `TRACKER_URL` | `https://flop.trackingport.com/api/miners` | Statistik settle publik per miner. Kosongkan untuk mematikan. |
+| `TRACK_MIN_RATE` | `0.7` | Tingkat sukses 24 jam di tracker yang dianggap "bagus" |
+| `TRACK_BAD_RATE` | `0.4` | Miner yang belum terbukti untukmu dilewati kalau di tracker suksesnya di bawah ini (minimal 20 channel dibuka) |
+| `NO_THINK` | `1` | Tambahkan `/no_think` ke prompt Qwen: jawaban pendek dan cepat, jadi lebih jarang timeout |
+
+Kalau CLI `flop` kamu terlalu lama dan belum kenal `--via auto` atau `--indexer`, loop otomatis kembali ke `--via force` dan mencatatnya di log. Perbarui dengan `npm i -g @flop-labs/cli@latest`.
 
 Mulai dengan `PARALLEL=2`. Semua sesi memakai wallet yang sama, jadi makin banyak sesi paralel, makin besar juga fee yang terbakar kalau beberapa gagal bersamaan.
 

@@ -53,6 +53,7 @@ For a brand-new wallet (1 FLOP starter grant), run the first session with `RESER
 9. **Nonce-safe faucet claims.**
 10. **Polite faucet timing:** about 60 s retries got IPs blocked by Cloudflare.
 11. **Single instance lock** and a daily session cap.
+13. **Signed offers, settle tracker, batched refunds (v8):** `--via auto` with the official offer indexer (no `pendingAck` wait when a miner-signed offer matches), miner ranking from a public settle tracker (settles in the last hour, 24 h success rate), refunds grouped in one `utility.batchAll`, `Settling` channels finalized after the challenge window, `/no_think` prompts, PublicNode RPC fallback.
 12. **Parallel sessions (v7):** up to `PARALLEL` sessions at once (default 2), each on a different miner, models ranked by `MODEL_RANK` (14b → 8b → 4b → 32b-fp8). Failed channels go to a background refund queue, so a failure no longer blocks the loop for ~20 minutes. Wallet transactions are serialized so parallel sessions never collide on the nonce.
 
 ## Numbers (details: [docs/ECONOMICS.md](docs/ECONOMICS.md))
@@ -71,4 +72,4 @@ Use a dedicated agent wallet, never your miner or validator. Keep the keystore a
 
 ## Credits
 
-[qlueID/flop-testnet-toolkit](https://github.com/qlueID/flop-testnet-toolkit) (session and refund ideas), [FLOPMesh](https://flopmesh.com) (offer feed), [Silk Nodes · Hotspot](https://flop.silknodes.io) (miner and break-even stats), and the community tips. MIT license.
+[qlueID/flop-testnet-toolkit](https://github.com/qlueID/flop-testnet-toolkit) (session and refund ideas), [FLOPMesh](https://flopmesh.com) (offer feed), [Silk Nodes · Hotspot](https://flop.silknodes.io) (miner and break-even stats), [khenzarr/flop-agent](https://github.com/khenzarr/flop-agent) (signed offers, batched refunds, Settling finalize), [flop.trackingport.com](https://flop.trackingport.com/api/miners) (settle tracker), and the community tips. MIT license.
