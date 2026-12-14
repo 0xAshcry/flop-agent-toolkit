@@ -6,13 +6,12 @@ Semua angka di sini berasal dari transaksi nyata di FLOP Testnet pada 13–14 De
 
 ```
 voucher Agent        = escrow yang settle ke miner                      (1 : 1)
-spend untuk faucet   = escrow × 85%                                      (15% dipotong audit/validator)
-refill faucet        = max(10, 2 × spend sejak grant terakhir)           (maks 1.000 / 24 jam / wallet)
+refill faucet        = max(10, floor(2 × escrow settle sejak grant))    (maks 1.000 / 24 jam / wallet)
 ```
 
 Syarat refill: spend sejak grant terakhir ≥ **0,425**, setara satu sesi dengan escrow **0,50**.
 
-Contoh di Flopscan ("Inference spent"): sesi 0,5 + 3,3 + 3,3 + 3,3 tercatat **8,84**, yaitu 0,425 + 2,805 × 3.
+Flopscan ("Inference spent") menampilkan nilai setelah potongan 15% (bagian miner). Faucet **tidak** memakai angka itu: tiga refill nyata cocok dengan `floor(2 × escrow)`, yaitu 6,6 → 13, 10,92 → 21, dan 16,92 → 33.
 
 ## 2. Biaya per sesi
 
@@ -33,8 +32,8 @@ Biaya-biaya ini dikalikan *fee multiplier* chain. Pada fee ±58×, biayanya bisa
 |---|---|
 | Escrow ke miner → **voucher +3,3** | −3,30 |
 | Biaya buka channel | −0,48 |
-| Nilai untuk refill: 2 × 0,85 × 3,3 | +5,61 |
-| **Bersih (kalau refill diklaim)** | **±+1,83** |
+| Nilai untuk refill: 2 × 3,3 | +6,6 |
+| **Bersih (kalau refill diklaim)** | **±+2,8** |
 
 **Sesi gagal** (escrow 1,5–3,3, fee ±58×):
 
@@ -75,3 +74,23 @@ Kalau fee rendah, biaya buka turun ke ±2–4% dari escrow, sehingga lebih banya
 - **Menyimpan FLOP.** Saldo yang tidak dibelanjakan tidak menghasilkan voucher.
 - **Sesi yang tidak settle**, termasuk yang macet atau di-timeout. Escrow-nya kembali, tapi tidak ada spend yang tercatat.
 - **Membeli dari miner sendiri.** Agent dan miner harus berbeda wallet.
+
+## 7. Hasil nyata satu malam (v5, 13–14 Des 2026)
+
+| | Angka |
+|---|---|
+| Sesi dicoba | 21 |
+| Settle | 10 (termasuk 1 yang settle terlambat) |
+| Gagal → direfund | 11, escrow kembali penuh |
+| Total belanja (voucher) | ±48 FLOP dalam ±8,5 jam |
+| Refill | 13 + 21 + 33 = **67 FLOP** (3 grant) |
+| Total fee | ±14 FLOP, sekitar ⅔ dari sesi yang gagal (±0,7–1,0 per kegagalan) |
+
+Tingkat sukses per miner:
+
+| Miner | Hasil |
+|---|---|
+| Miner yang sudah pernah settle (m55, m50) | 8 dari 11 |
+| Miner yang baru dicoba (7 miner berbeda) | **0 dari 7** |
+
+Kebocoran terbesar adalah mencoba miner baru dengan escrow besar setiap kali miner andalan sedang diistirahatkan. Ini yang diperbaiki di v6 (lihat [SCHEMES.md §5](SCHEMES.md#5-pemilihan-miner-bertingkat-dan-cek-endpoint)).

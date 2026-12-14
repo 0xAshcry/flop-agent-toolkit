@@ -18,8 +18,8 @@ Dokumen ini menjelaskan **apa yang terjadi, dalam urutan apa, dan kenapa**. Semu
 flowchart LR
     A[Saldo FLOP] -->|escrow ke miner| B[Sesi inference]
     B -->|settle kooperatif| C[Agent Voucher<br/>1:1 dengan escrow]
-    B -->|85% escrow ke miner| D[Spend tercatat<br/>untuk faucet]
-    D -->|klaim| E[Refill = max 10, 2 × spend]
+    B -->|escrow dibayar ke miner| D[Spend tercatat<br/>untuk faucet]
+    D -->|klaim| E[Refill = max 10, floor 2 × spend]
     E --> A
 ```
 

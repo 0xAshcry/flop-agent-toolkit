@@ -58,8 +58,8 @@ For a brand-new wallet (1 FLOP starter grant), run the first session with `RESER
 
 ```
 voucher        = settled escrow (1:1)
-faucet spend   = escrow × 0.85            (15% audit/validator split)
-refill         = max(10, 2 × spend since last grant), min spend 0.425, ≤ 1000 / 24 h
+refill         = max(10, floor(2 × settled escrow since last grant))   (observed: 6.6→13, 10.92→21, 16.92→33)
+                 min spend 0.425, ≤ 1000 / 24 h, ~3 grants per IP per day
 ```
 
 One settled 3.3 FLOP session at about 58× fees costs about 3.78 FLOP (3.3 escrow plus about 0.48 open fee). It is worth 5.61 FLOP of refill and 3.3 vouchers. One failed session costs about 0.9–1.9 FLOP in fees and gives zero vouchers. Avoiding failures is the whole game.

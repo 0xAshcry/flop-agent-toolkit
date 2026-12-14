@@ -56,7 +56,7 @@ Batas 50× dari CLI resmi ada di SDK (`DEFAULT_SDK_MAX_FEE_MULTIPLIER_RAW`). Men
 |---|---|---|
 | `MAX_CLAIMS_24H` | `3` | Jatah refill per 24 jam (batas faucet per IP) |
 | `EARLY_CLAIM_BELOW` | `15` | Klaim bonus hanya kalau saldo di bawah ini |
-| `PAID_SHARE` | `0.85` | Porsi escrow yang dihitung faucet sebagai spend |
+| `PAID_SHARE` | `1` | Porsi escrow yang dihitung faucet sebagai spend. Pengamatan: refill = `floor(2 × escrow)`. |
 | `STOP_PCT` | `0` | Opsional: pause juga saat saldo ≤ X% dari saldo tertinggi (0 = mati) |
 
 ## Miner dan sesi
@@ -67,7 +67,11 @@ Batas 50× dari CLI resmi ada di SDK (`DEFAULT_SDK_MAX_FEE_MULTIPLIER_RAW`). Men
 | `PREFER_MINERS` | (kosong) | `ss58@https://endpoint@model`, dipisah spasi. Dicoba lebih dulu. |
 | `OWN_MINERS` | (kosong) | Alamat miner milikmu. **Tidak pernah** dipakai. |
 | `BIG_MODEL_FIRST` | `1` | Dahulukan model lebih besar (32b > 14b > 8b) |
-| `FAIL_COOLDOWN_H` | `6` | Miner yang gagal diistirahatkan selama sekian jam |
+| `FAIL_COOLDOWN_H` | `6` | Miner **belum terbukti** yang gagal diistirahatkan selama sekian jam |
+| `PROVEN_COOLDOWN_MIN` | `30` | Miner **terbukti** yang gagal hanya diistirahatkan selama sekian menit |
+| `PROVEN_MIN_OK` | `2` | Jumlah settle minimal supaya miner dianggap terbukti … |
+| `PROVEN_MIN_RATE` | `0.6` | … dengan tingkat sukses minimal ini, dihitung `(ok+1)/(ok+gagal+2)` |
+| `PROBE_ESCROW` | `0` | Escrow untuk miner belum terbukti. `0` = lantai mode fee (0,5 / 1,5 / 3,3). |
 | `MAX_TOKENS` | `120` | Token jawaban per sesi. Token kecil = cepat dan jarang macet. |
 | `MAX_DURATION` | `300` | Umur channel (detik ≈ blok). Pendek = refund cepat kalau gagal. |
 | `GAP_SECONDS` | `90` | Jeda antar-sesi |
@@ -84,4 +88,5 @@ PREFER_MINERS="5Chj3j2q3ewVoe2PBxsmGkhU3BbYyuJ962NAYGZn9n1rM5rB@https://m57.flop
 |---|---|
 | `--recover 0x<channelId>` | Tambahkan channel ke antrean refund |
 | `--scan-from <blok>` | Pindai blok sejak nomor ini untuk channel milik wallet yang masih terbuka |
-| `--reset-fails` | Lupakan daftar miner yang diistirahatkan dan hitungan sesi hari ini |
+| `--reset-fails` | Lupakan catatan gagal semua miner dan hitungan sesi hari ini (catatan sukses tetap ada) |
+| `--stats` | Tampilkan catatan setiap miner (sukses/gagal, tingkat sukses, terbukti/diistirahatkan), lalu keluar |

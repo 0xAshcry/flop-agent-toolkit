@@ -83,7 +83,7 @@ Karena jumlah grant terbatas, nilai setiap klaim harus dimaksimalkan.
 
 | Pemicu | Kondisi | Alasan |
 |---|---|---|
-| **Klaim bonus** | Belum ada refill dalam 24 jam, spend sejak refill ≥ 0,5, `2 × 85% × spend < 10`, dan saldo < `EARLY_CLAIM_BELOW` (15) | Minimal 10 FLOP lebih besar dari 2× spend. Modal kecil cepat bertambah. |
+| **Klaim bonus** | Belum ada refill dalam 24 jam, spend sejak refill ≥ 0,5, `floor(2 × spend) < 10`, dan saldo < `EARLY_CLAIM_BELOW` (15) | Minimal 10 FLOP lebih besar dari 2× spend. Modal kecil cepat bertambah. |
 | **Klaim besar** | Saldo tidak cukup untuk satu sesi lagi | Seluruh spend sejak refill terakhir dikonversi jadi refill 2× dalam satu grant. |
 | `STOP_PCT` (opsional) | Saldo ≤ X% dari saldo tertinggi | Untuk yang lebih suka berhenti di persentase tertentu. Bawaannya mati. |
 
@@ -91,7 +91,7 @@ Kalau jatah `MAX_CLAIMS_24H` sudah terpakai, loop **tidak** meminta klaim. Loop 
 
 Refill yang masuk dicatat waktunya di `loop-state.json`. Spend sejak refill direset ke 0.
 
-**Setelan:** `MAX_CLAIMS_24H`, `EARLY_CLAIM_BELOW`, `PAID_SHARE` (0,85), `STOP_PCT`.
+**Setelan:** `MAX_CLAIMS_24H`, `EARLY_CLAIM_BELOW`, `PAID_SHARE` (1), `STOP_PCT`.
 
 ---
 
@@ -114,20 +114,36 @@ Pengaman tambahan:
 
 ## 5. Pemilihan miner bertingkat dan cek endpoint
 
-**Masalah.** Escrow yang terkunci di miner yang mati atau penuh menghabiskan biaya buka plus biaya refund. Miner juga bisa naik-turun: miner yang tadi berhasil bisa gagal di sesi berikutnya.
+**Masalah.** Escrow yang terkunci di miner yang mati, penuh, atau lambat menghabiskan biaya buka plus biaya refund (±0,7–1,0 FLOP per kegagalan). Data satu malam (v5): miner yang sudah pernah settle berhasil **8 dari 11**, sedangkan miner yang baru dicoba **0 dari 7**. Kebocoran utamanya: begitu miner andalan gagal sekali, miner itu diistirahatkan 6 jam, lalu loop pindah ke miner baru dengan escrow besar (sampai 10 FLOP).
 
-**Cara kerja.**
+**Cara kerja (v6).**
 1. **Sumber:** feed offer [FLOPMesh](https://flopmesh.com/api/session-offers), ditambah `PREFER_MINERS` (format `ss58@endpoint@model`).
-2. **Saring:** `routable`, `capacity_fits`, `capacity_free_slots > 0` (antrean tidak penuh). Miner milik sendiri (`OWN_MINERS`) dan miner yang gagal dalam `FAIL_COOLDOWN_H` jam terakhir dibuang, begitu juga yang escrow minimalnya melebihi kemampuan saldo.
-3. **Urutkan:**
-   1. miner yang **pernah settle** untuk wallet ini,
-   2. **model lebih besar** (`qwen3-32b` > `14b` > `8b`, bisa dimatikan dengan `BIG_MODEL_FIRST=0`),
-   3. ada di feed (status siap diketahui) dan **antrean paling kosong**,
-   4. urutan di `PREFER_MINERS`,
-   5. escrow minimal paling kecil.
-4. **Cek endpoint:** sebelum escrow dikunci, kirim satu `GET` ke endpoint miner dengan batas 6 detik. Balasan HTTP apa pun dihitung "hidup". Kalau timeout, DNS gagal, atau koneksi ditolak, miner dilewati dan dicoba lagi sekitar 1 jam kemudian.
+2. **Saring:** `routable`, `capacity_fits`, `capacity_free_slots > 0`, dan bukan miner sendiri (`OWN_MINERS`).
+3. **Catatan rekam jejak per miner** (`loop-state.json` → `stats`): jumlah sukses, jumlah gagal, waktu gagal terakhir.
+   - Tingkat sukses = `(ok + 1) / (ok + gagal + 2)`. Diberi nilai awal supaya satu hasil tidak terlalu menentukan.
+   - **Terbukti** = minimal `PROVEN_MIN_OK` (2) settle dan tingkat sukses ≥ `PROVEN_MIN_RATE` (0,6).
+4. **Masa istirahat setelah gagal:**
 
-**Setelan:** `OFFERS_URL`, `PREFER_MINERS`, `OWN_MINERS`, `FAIL_COOLDOWN_H`, `BIG_MODEL_FIRST`.
+   | Miner | Istirahat |
+   |---|---|
+   | Terbukti | `PROVEN_COOLDOWN_MIN` (30 menit) |
+   | Belum terbukti | `FAIL_COOLDOWN_H` (6 jam) |
+   | Endpoint tidak merespons | ±1 jam |
+
+5. **Escrow uji (probe):** miner yang belum terbukti hanya diberi **escrow lantai mode fee** (0,5 / 1,5 / 3,3) atau `PROBE_ESCROW`. Escrow besar hanya untuk miner terbukti. Jadi miner baru diuji dengan risiko kecil, dan kalau settle, tetap jadi voucher.
+6. **Urutan:**
+   1. miner terbukti, yang tingkat suksesnya paling tinggi lebih dulu,
+   2. miner yang belum pernah gagal sebelum miner yang pernah gagal,
+   3. model lebih besar (`BIG_MODEL_FIRST`),
+   4. ada di feed dan antrean paling kosong,
+   5. urutan `PREFER_MINERS`,
+   6. escrow paling kecil.
+7. **Cek endpoint** sebelum escrow dikunci: `GET` dengan batas 6 detik. Balasan HTTP apa pun dihitung "hidup".
+8. **Settle terlambat:** kalau CLI menyerah tapi miner tetap menutup channel dan menagih escrow (escrow tidak kembali), loop menghitungnya sebagai **sukses** (`LATE SETTLED ✅`). Spend, voucher, dan rekam jejak miner ikut diperbarui. Ini terjadi nyata: channel 2,48 FLOP dibayar setelah CLI berhenti, dan faucet menghitungnya dalam refill.
+
+Lihat rekam jejak miner kapan saja dengan `node bin/flop-loop.mjs --stats`.
+
+**Setelan:** `OFFERS_URL`, `PREFER_MINERS`, `OWN_MINERS`, `FAIL_COOLDOWN_H`, `PROVEN_COOLDOWN_MIN`, `PROVEN_MIN_OK`, `PROVEN_MIN_RATE`, `PROBE_ESCROW`, `BIG_MODEL_FIRST`.
 
 ---
 

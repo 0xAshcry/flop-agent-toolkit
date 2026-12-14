@@ -45,6 +45,14 @@ Setiap insiden di bawah benar-benar terjadi saat membangun toolkit ini di FLOP T
 **Kejadian.** Miner m50 settle dua kali berturut-turut, lalu sesi ketiga macet sampai di-timeout. Sesi berikutnya ke m55 langsung settle.
 **Hasil skema.** Miner yang gagal diistirahatkan 6 jam, ada cek endpoint, dan miner yang pernah sukses didahulukan tanpa diandalkan buta.
 
-## 10. Spend dihitung setelah potongan 15%
-**Kejadian.** Flopscan "Inference spent" menunjukkan 6,035 untuk escrow 0,5 + 3,3 + 3,3, bukan 7,1.
-**Hasil skema.** `PAID_SHARE=0,85` dipakai dalam perkiraan refill dan keputusan klaim bonus.
+## 10. Rumus refill: 2 × escrow, dibulatkan ke bawah
+**Kejadian.** Flopscan "Inference spent" menunjukkan 6,035 untuk escrow 0,5 + 3,3 + 3,3, bukan 7,1, sehingga awalnya dikira faucet memotong 15%. Tiga refill berikutnya membuktikan sebaliknya: spend 6,6 → **13**, 10,92 → **21**, 16,92 → **33**.
+**Hasil skema.** Rumus `floor(2 × escrow)` (`PAID_SHARE=1`).
+
+## 11. Miner baru dengan escrow besar = kebocoran terbesar
+**Kejadian.** Dalam satu malam, miner yang sudah pernah settle berhasil 8 dari 11, sedangkan 7 miner baru gagal semua (0/7). Kegagalan terjadi karena miner andalan diistirahatkan 6 jam setelah satu kali gagal, lalu loop mencoba miner baru dengan escrow sampai 10 FLOP. Setiap kegagalan menghabiskan ±0,7–1,0 FLOP biaya buka dan refund. Total ±10 FLOP habis di kegagalan, sekitar ⅔ dari seluruh fee malam itu.
+**Hasil skema (v6).** Rekam jejak per miner, istirahat 30 menit untuk miner terbukti, dan escrow uji kecil untuk miner baru.
+
+## 12. Miner menagih setelah CLI menyerah
+**Kejadian.** Sesi 2,48 FLOP diputus CLI setelah 7 menit. Saat akan direfund, channel sudah `closed` dan escrow tidak kembali, karena miner menyelesaikan dan menagihnya. Faucet menghitungnya dalam refill (16,92 → 33), tapi loop mencatatnya sebagai gagal.
+**Hasil skema (v6).** Deteksi settle terlambat: saldo dibandingkan dengan saat sesi diputus. Kalau escrow tidak kembali, sesi dihitung sukses.

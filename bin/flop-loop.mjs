@@ -51,7 +51,11 @@ const MAX_TOKENS = E("MAX_TOKENS", "120");
 const MAX_DURATION = E("MAX_DURATION", "300");
 const MAX_PER_DAY = Number(E("MAX_SESSIONS_PER_DAY", "20"));
 const GAP_S = Number(E("GAP_SECONDS", "90"));           // pause between sessions
-const FAIL_COOLDOWN_H = Number(E("FAIL_COOLDOWN_H", "6"));
+const FAIL_COOLDOWN_H = Number(E("FAIL_COOLDOWN_H", "6"));          // unproven miner that failed: skip this long
+const PROVEN_COOLDOWN_MIN = Number(E("PROVEN_COOLDOWN_MIN", "30"));  // proven miner that failed once: short break
+const PROVEN_MIN_OK = Number(E("PROVEN_MIN_OK", "2"));               // settles needed to count as proven …
+const PROVEN_MIN_RATE = Number(E("PROVEN_MIN_RATE", "0.6"));         // … with at least this success rate
+const PROBE_ESCROW = Number(E("PROBE_ESCROW", "0"));                 // escrow for untested miners (0 = mode floor)
 const MAX_FEE_MULT = Number(E("MAX_FEE_MULT", "30"));
 // fee modes: minimum escrow and refund reserve depend on how expensive the chain is right now
 const HIGH_FEE = Number(E("HIGH_FEE", "45"));        // above this: miners only serve big escrows
@@ -59,7 +63,7 @@ const LOW_FEE = Number(E("LOW_FEE", "20"));          // below this: small escrow
 const FLOOR_HIGH = Number(E("FLOOR_HIGH", "3.3"));   // ~ miner break-even escrow at ~60x (Silk Nodes)
 const FLOOR_MID = Number(E("FLOOR_MID", "1.5"));
 const ESCROW_FRAC = Number(E("ESCROW_FRAC", "0.33"));      // escrow per session ≈ this share of the free balance
-const PAID_SHARE = Number(E("PAID_SHARE", "0.85"));   // faucet counts what the miner got: escrow minus the 15% audit/validator split
+const PAID_SHARE = Number(E("PAID_SHARE", "1"));      // observed: refill = floor(2 × settled escrow), no 15% cut
 const MAX_CLAIMS_24H = Number(E("MAX_CLAIMS_24H", "3"));    // faucet allows ~3 grants per IP per day
 const EARLY_CLAIM_BELOW = Number(E("EARLY_CLAIM_BELOW", "15")); // small balance: take the 10-FLOP minimum early
 const BIG_MODEL_FIRST = E("BIG_MODEL_FIRST", "1") !== "0";   // prefer qwen3-32b over 14b over 8b when offered
@@ -178,11 +182,29 @@ function sendTx(tx, label) {
 }
 
 // ---------- step 1: refund stuck channels ----------
+// a channel we gave up on is gone/closed: did the miner settle it after all (escrow not back)?
+async function settledLate(id) {
+  const meta = st.pendingMeta?.[id];
+  if (!meta) return false;
+  delete st.pendingMeta[id];
+  const free = await freeBal();
+  if (free >= meta.freeAtFail + meta.escrow * 0.5) return false;   // escrow came back: refunded by someone
+  const x = stat(st, meta.miner);
+  x.fail = Math.max(0, x.fail - 1); recordOk(st, meta.miner);
+  st.spent = (st.spent || 0) + meta.escrow;
+  st.spentSinceClaim = (st.spentSinceClaim || 0) + meta.escrow;
+  saveState(st);
+  log(`LATE SETTLED ✅ ${meta.escrow} FLOP to ${meta.miner.slice(0, 8)}… (miner closed the channel after the CLI gave up) [${minerTag(st, meta.miner)}] — total spent by this loop ${st.spent.toFixed(2)}`);
+  return true;
+}
 async function recover(id) {
   for (;;) {
     await ensureApi();
     const ch = await channel(id);
-    if (!ch) { log(`channel ${id.slice(0, 12)}… closed — nothing to refund`); return true; }
+    if (!ch) {
+      if (!(await settledLate(id))) log(`channel ${id.slice(0, 12)}… closed — nothing to refund`);
+      return true;
+    }
     if (ch.agent !== ME) { log(`channel ${id.slice(0, 12)}… is not this wallet's — skipping`); return true; }
     const state = Object.keys(ch.state)[0];
     const now = await head();
@@ -195,7 +217,8 @@ async function recover(id) {
       tx = api.tx.computeChannel.expireForceOpen(id); label = "expireForceOpen";
     } else {
       // closed / settled / refunded / timedOut … : nothing left to recover on this channel
-      log(`channel ${id.slice(0, 12)}… is ${state} (escrow ${ch.escrow != null ? toF(ch.escrow) : "?"}) — nothing to refund, free ${(await freeBal()).toFixed(4)}`);
+      if (!(await settledLate(id)))
+        log(`channel ${id.slice(0, 12)}… is ${state} (escrow ${ch.escrow != null ? toF(ch.escrow) : "?"}) — nothing to refund, free ${(await freeBal()).toFixed(4)}`);
       return true;
     }
     if (now < deadline) {
@@ -217,6 +240,7 @@ async function recover(id) {
     }
     try {
       const ev = await sendTx(tx, label);
+      if (st.pendingMeta) delete st.pendingMeta[id];
       log(`refund ${label} finalized for ${id.slice(0, 12)}… events: ${ev.join(",")} — free now ${(await freeBal()).toFixed(4)}`);
       return true;
     } catch (e) {
@@ -254,6 +278,25 @@ async function findMyChannels(fromBlock) {
 async function findOpenedChannel(fromBlock) { return (await findMyChannels(fromBlock)).pop() || null; }
 
 // ---------- step 3: pick an offer ----------
+// ---------- miner track record ----------
+// st.stats[miner] = { ok, fail, lastFail }. Seeded from older state (st.good) on first use.
+function stat(st, m) {
+  st.stats = st.stats || {};
+  if (!st.stats[m]) st.stats[m] = { ok: st.good?.[m] || 0, fail: 0, lastFail: st.failed?.[m] || 0 };
+  return st.stats[m];
+}
+const rate = (x) => (x.ok + 1) / (x.ok + x.fail + 2);                 // smoothed success rate
+const proven = (x) => x.ok >= PROVEN_MIN_OK && rate(x) >= PROVEN_MIN_RATE;
+function cooling(st, m, now = Date.now()) {
+  const x = stat(st, m);
+  if (!x.lastFail) return false;
+  const pause = proven(x) ? PROVEN_COOLDOWN_MIN * 60e3 : FAIL_COOLDOWN_H * 3600e3;
+  return x.lastFail > now - pause;
+}
+function recordOk(st, m) { const x = stat(st, m); x.ok++; st.good = st.good || {}; st.good[m] = x.ok; }
+function recordFail(st, m) { const x = stat(st, m); x.fail++; x.lastFail = Date.now(); st.failed = st.failed || {}; st.failed[m] = x.lastFail; }
+function minerTag(st, m) { const x = stat(st, m); return `${x.ok}✓/${x.fail}✗${proven(x) ? " proven" : ""}`; }
+
 // model size from a slug like "qwen/qwen3-32b" -> 32 (bigger models settled more consistently for others)
 const modelSize = (slug) => { const m = String(slug).match(/(\d+(?:\.\d+)?)b\b/i); return m ? Number(m[1]) : 0; };
 // is the miner's session endpoint answering at all? (any HTTP reply counts; timeout / DNS / refused do not)
@@ -266,28 +309,36 @@ async function pickOffer(st, plan) {
   const j = await r.json();
   const list = Array.isArray(j) ? j : (j.offers || j.data || []);
   const now = Date.now();
-  const cooling = (m) => (st.failed?.[m] || 0) > now - FAIL_COOLDOWN_H * 3600e3;
   const cands = [];
+  // trusted miners get the planned escrow; untested / shaky ones only a small probe escrow
+  const escrowFor = (m, minE) => {
+    const x = stat(st, m);
+    const base = proven(x) ? plan.escrow : Math.min(plan.escrow, Math.max(plan.floor, PROBE_ESCROW || 0));
+    return Math.max(base, Math.ceil(minE * 100) / 100);
+  };
   for (const o of list) {
     const miner = o.offer?.miner;
-    if (!miner || miner.length !== 48 || OWN_MINERS.has(miner) || cooling(miner)) continue;
+    if (!miner || miner.length !== 48 || OWN_MINERS.has(miner) || cooling(st, miner, now)) continue;
     // "ready + queue empty": routable, capacity fits and at least one free slot
     if (!o.capacity_fits || o.routable === false || !o.endpoint || !o.model_slug) continue;
     if (o.capacity_free_slots != null && Number(o.capacity_free_slots) <= 0) continue;
     const minE = Number(BigInt(o.offer.minEscrow) * 10000n / UNIT) / 1e4;
-    const escrow = Math.max(plan.escrow, Math.ceil(minE * 100) / 100);
+    const escrow = escrowFor(miner, minE);
     if (escrow > plan.maxEscrow) continue;
-    cands.push({ miner, endpoint: o.endpoint, model: o.model_slug, escrow, good: st.good?.[miner] || 0,
+    cands.push({ miner, endpoint: o.endpoint, model: o.model_slug, escrow, x: stat(st, miner),
       free: Number(o.capacity_free_slots ?? 1), inFeed: true });
   }
   for (const p of PREFER) {
-    if (OWN_MINERS.has(p.miner) || cooling(p.miner) || cands.some((c) => c.miner === p.miner)) continue;
+    if (OWN_MINERS.has(p.miner) || cooling(st, p.miner, now) || cands.some((c) => c.miner === p.miner)) continue;
     // preferred but not in the feed right now: readiness unknown, so it goes after the ready ones
-    cands.push({ miner: p.miner, endpoint: p.endpoint, model: p.model, escrow: plan.escrow, good: st.good?.[p.miner] || 0, free: 0, inFeed: false });
+    cands.push({ miner: p.miner, endpoint: p.endpoint, model: p.model, escrow: escrowFor(p.miner, 0), x: stat(st, p.miner), free: 0, inFeed: false });
   }
   const rank = (c) => { const i = PREFER.findIndex((p) => p.miner === c.miner); return i < 0 ? 999 : i; };
   cands.sort((a, b) =>
-    (b.good > 0) - (a.good > 0)                                   // miners that already settled for us
+    proven(b.x) - proven(a.x)                                     // proven miners first …
+    || (proven(a.x) && proven(b.x) ? rate(b.x) - rate(a.x) || b.x.ok - a.x.ok : 0)   // … best record first
+    || (a.x.fail > 0) - (b.x.fail > 0)                            // then never-failed before failed-once
+    || (b.x.ok > 0) - (a.x.ok > 0)
     || (BIG_MODEL_FIRST ? modelSize(b.model) - modelSize(a.model) : 0)   // bigger model first (32b > 14b > 8b)
     || (b.inFeed - a.inFeed) || (b.free - a.free)                 // ready, emptiest queue first
     || rank(a) - rank(b) || a.escrow - b.escrow);
@@ -295,7 +346,7 @@ async function pickOffer(st, plan) {
   for (const c of cands.slice(0, 8)) {
     if (await endpointUp(c.endpoint)) return c;
     log(`skip ${c.endpoint}: endpoint not answering`);
-    st.failed = st.failed || {}; st.failed[c.miner] = Date.now() - (FAIL_COOLDOWN_H - 1) * 3600e3;   // retry it in ~1 h
+    stat(st, c.miner).lastFail = Date.now() - Math.max(0, FAIL_COOLDOWN_H * 3600e3 - 3600e3);   // endpoint down: retry it in ~1 h
   }
   return null;
 }
@@ -330,7 +381,14 @@ function runSession(o, prompt) {
 await connect();
 const st = loadState();
 st.pending = st.pending || [];
-if (args.includes("--reset-fails")) { st.failed = {}; st.count = 0; log("cleared the skipped-miner list and today's session count"); }
+if (args.includes("--stats")) {
+  const rows = Object.entries(st.stats || {}).map(([m, x]) => ({ m, ...x, r: rate(x) })).sort((a, b) => b.ok - a.ok || b.r - a.r);
+  console.log("miner                                              ok  fail  rate  status");
+  for (const x of rows) console.log(`${x.m}  ${String(x.ok).padStart(3)}  ${String(x.fail).padStart(4)}  ${x.r.toFixed(2)}  ${proven(x) ? "proven" : ""}${cooling(st, x.m) ? " cooling" : ""}`);
+  console.log(`spent by loop ${(st.spent || 0).toFixed(2)} · since last refill ${(st.spentSinceClaim || 0).toFixed(2)} · refills 24h ${(st.claims || []).filter((t) => t > Date.now() - 864e5).length}`);
+  process.exit(0);
+}
+if (args.includes("--reset-fails")) { st.failed = {}; for (const x of Object.values(st.stats || {})) { x.fail = 0; x.lastFail = 0; } st.count = 0; log("cleared the skipped-miner list and today's session count"); }
 if (recoverArg && /^0x[0-9a-fA-F]{64}$/.test(recoverArg) && !st.pending.includes(recoverArg)) st.pending.push(recoverArg);
 const scanArg = args.includes("--scan-from") ? Number(args[args.indexOf("--scan-from") + 1]) : null;
 const scanFrom = Number.isFinite(scanArg) && scanArg > 0 ? scanArg : st.inflight?.startBlock;
@@ -387,7 +445,7 @@ for (;;) {
     // 3. claim strategy: (a) cannot afford one more session, or (b) first claim of the day with a small
     //    balance and little spend, where the 10-FLOP minimum is worth more than 2x the spend
     const cantAfford = escrowPlan < floor;
-    const earlyBonus = st.claims.length === 0 && spentSince >= 0.5 && 2 * PAID_SHARE * spentSince < 10 && free < EARLY_CLAIM_BELOW;
+    const earlyBonus = st.claims.length === 0 && spentSince >= 0.5 && Math.floor(2 * PAID_SHARE * spentSince) < 10 && free < EARLY_CLAIM_BELOW;
     const pctStop = STOP_PCT > 0 && free <= st.high * STOP_PCT / 100;
     if (st.lowSince != null || cantAfford || earlyBonus || pctStop) {
       if (st.claims.length >= MAX_CLAIMS_24H && st.lowSince == null) {
@@ -405,7 +463,7 @@ for (;;) {
           const why = cantAfford ? `cannot afford another ${floor}+ FLOP session (${mode.name} fees)`
             : earlyBonus ? `first claim of the day: 10-FLOP minimum beats 2× ${spentSince.toFixed(2)}`
             : `≤${STOP_PCT}% of ${st.high.toFixed(2)}`;
-          notify(`Balance ${free.toFixed(2)} FLOP, spent ${spentSince.toFixed(2)} since last refill — ${why}. Paused, asking the faucet bot for the refill (expect ~${Math.max(10, 2 * PAID_SHARE * spentSince).toFixed(1)} FLOP).`);
+          notify(`Balance ${free.toFixed(2)} FLOP, spent ${spentSince.toFixed(2)} since last refill — ${why}. Paused, asking the faucet bot for the refill (expect ~${Math.max(10, Math.floor(2 * PAID_SHARE * spentSince))} FLOP).`);
         }
         if (!existsSync(CLAIM_NOW)) writeFileSync(CLAIM_NOW, new Date().toISOString());
         await sleep(600); continue;
@@ -415,36 +473,42 @@ for (;;) {
     if (st.day !== today()) { st.day = today(); st.count = 0; saveState(st); }
     if (st.count >= MAX_PER_DAY) { log(`daily cap ${MAX_PER_DAY} sessions reached — waiting for the next UTC day`); await sleep(1800); continue; }
     // 4. offer for this plan
-    const plan = { escrow: Math.max(floor, Math.round(escrowPlan * 100) / 100), maxEscrow: affordMax };
+    const plan = { escrow: Math.max(floor, Math.round(escrowPlan * 100) / 100), maxEscrow: affordMax, floor };
     const o = await pickOffer(st, plan);
     if (!o) { log(`no ready miner for escrow ${plan.escrow}–${plan.maxEscrow} FLOP right now — retry in 5 min`); await sleep(300); continue; }
     if (free < o.escrow + reserveFor(o.escrow)) { log(`escrow ${o.escrow} + reserve ${reserveFor(o.escrow).toFixed(2)} > free ${free.toFixed(3)} — waiting`); await sleep(600); continue; }
     log(`plan: fees ${mult != null ? mult.toFixed(1) + "x" : "?"} (${mode.name}), free ${free.toFixed(2)}, escrow ${o.escrow} (target ${target}, max ${affordMax}), reserve ${reserveFor(o.escrow).toFixed(2)}, spent since refill ${spentSince.toFixed(2)}, refills 24h ${st.claims.length}/${MAX_CLAIMS_24H}`);
     // 4. session
     const startBlock = await head();
-    log(`session #${st.count + 1} today → ${o.endpoint} (${o.miner.slice(0, 8)}…) ${o.model}, escrow ${o.escrow}, free ${free.toFixed(3)}`);
+    log(`session #${st.count + 1} today → ${o.endpoint} (${o.miner.slice(0, 8)}…) ${o.model}, escrow ${o.escrow}${o.escrow < plan.escrow ? " (probe)" : ""}, free ${free.toFixed(3)} [${minerTag(st, o.miner)}]`);
     st.count++; st.inflight = { startBlock, miner: o.miner }; saveState(st);
     const { res, raw } = await runSession(o, PROMPTS[prompts++ % PROMPTS.length]);
     await ensureApi();
     delete st.inflight;
     if (res.ok !== false && res.cooperative === true && res.settle_tx) {
-      st.good = st.good || {}; st.good[o.miner] = (st.good[o.miner] || 0) + 1;
+      recordOk(st, o.miner);
       st.spent = (st.spent || 0) + o.escrow;
       st.spentSinceClaim = (st.spentSinceClaim || 0) + o.escrow;
       saveState(st);
-      log(`SETTLED ✅ ${o.escrow} FLOP to ${o.miner.slice(0, 8)}… tx ${res.settle_tx} — total spent by this loop ${st.spent.toFixed(2)}`);
+      log(`SETTLED ✅ ${o.escrow} FLOP to ${o.miner.slice(0, 8)}… [${minerTag(st, o.miner)}] tx ${res.settle_tx} — total spent by this loop ${st.spent.toFixed(2)}`);
     } else if (/fee multiplier/i.test(res.message || raw) && !res.channel) {
       // not the miner's fault and nothing was opened: do not count it or skip that miner
       st.count--; saveState(st);
       log(`fee multiplier too high, nothing opened — re-checking every ${FEE_WAIT_S}s (${(res.message || "").slice(0, 120)})`);
       await sleep(FEE_WAIT_S); continue;
     } else {
-      st.failed = st.failed || {}; st.failed[o.miner] = Date.now();
+      recordFail(st, o.miner);
       const id = res.channel || await findOpenedChannel(startBlock);
       log(`session not settled (${res.code || "no JSON"}: ${(res.message || raw.slice(-200)).replace(/\s+/g, " ").slice(0, 200)})`);
       if (id) {
         const ch = await channel(id);
-        if (ch) { st.pending.push(id); log(`channel ${id} still holds escrow — will refund it before anything else`); }
+        if (ch) {
+          st.pending.push(id);
+          // remember what we expect, so a late settle (miner closes after the CLI gave up) is counted
+          st.pendingMeta = st.pendingMeta || {};
+          st.pendingMeta[id] = { miner: o.miner, escrow: o.escrow, freeAtFail: await freeBal() };
+          log(`channel ${id} still holds escrow — will refund it before anything else [${minerTag(st, o.miner)}]`);
+        }
         else log(`channel ${id} already closed`);
       } else log("no channel was opened — nothing locked");
       saveState(st);

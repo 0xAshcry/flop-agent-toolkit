@@ -165,7 +165,7 @@ Penjelasan lengkap tiap skema, termasuk alasan dan angkanya, ada di [docs/SCHEME
 | 2 | **Mode sesuai fee** (high / mid / low) | Saat fee tinggi, miner hanya mau melayani escrow ≥ ±3,2. Saat fee rendah, escrow kecil pun dilayani dan biayanya murah. |
 | 3 | **Strategi 3 klaim per 24 jam** | Klaim pertama dimanfaatkan sebagai "bonus" minimal 10 FLOP. Klaim berikutnya menunggu spend terkumpul supaya refill 2×-nya besar. |
 | 4 | **Claim gate** (`claim-gate` / `claim-now`) | Bot faucet tidak mengirim request sia-sia, dan setiap klaim menampung seluruh spend. |
-| 5 | **Pemilihan miner bertingkat** + cek endpoint | Escrow tidak dikunci di miner yang mati atau penuh. Miner yang terbukti settle didahulukan. |
+| 5 | **Rekam jejak miner + escrow uji** + cek endpoint | Miner terbukti didahulukan dan cukup diistirahatkan 30 menit setelah gagal. Miner baru diuji dulu dengan escrow kecil. Settle yang terlambat tetap dihitung. |
 | 6 | **Refund otomatis** + pemindaian channel saat restart | Escrow selalu kembali, termasuk saat loop dihentikan di tengah sesi. |
 | 7 | **Refund menunggu fee murah dan +30 blok** | Biaya refund tidak membengkak, dan tidak ada refund "terlalu cepat" yang gagal tapi tetap bayar fee. |
 | 8 | **Sesi tidak pernah diulang** | Kegagalan tidak membuka channel baru yang memakan escrow lagi. |
@@ -180,7 +180,7 @@ Penjelasan lengkap tiap skema, termasuk alasan dan angkanya, ada di [docs/SCHEME
 Detail ada di [docs/ECONOMICS.md](docs/ECONOMICS.md).
 
 - **Voucher** = escrow yang settle ke miner, **1:1**.
-- **Refill faucet** = `max(10, 2 × 85% × spend sejak grant terakhir)`. Faucet menghitung yang diterima miner, yaitu escrow dikurangi potongan 15% untuk audit/validator.
+- **Refill faucet** = `max(10, floor(2 × escrow yang settle sejak grant terakhir))`. Terbukti dari 3 refill nyata: spend 6,6 → 13, spend 10,92 → 21, spend 16,92 → 33. Potongan 15% untuk audit/validator tidak mengurangi perhitungan refill.
 - **Biaya per sesi** adalah biaya buka channel, yang naik-turun mengikuti *fee multiplier* chain.
 
 Contoh nyata satu sesi sukses (escrow 3,3 FLOP, fee ±58×):
@@ -190,8 +190,10 @@ Contoh nyata satu sesi sukses (escrow 3,3 FLOP, fee ±58×):
 | Belanja ke miner (jadi voucher) | 3,30 |
 | Biaya buka channel | ±0,48 |
 | **Total keluar** | **±3,78** |
-| Nilai untuk refill (2 × 0,85 × 3,3) | **5,61** |
-| **Bersih** | **±+1,8 FLOP**, ditambah **+3,3 voucher** |
+| Nilai untuk refill (2 × 3,3) | **6,6** |
+| **Bersih** | **±+2,8 FLOP**, ditambah **+3,3 voucher** |
+
+Dalam satu malam nyata: 21 sesi, 10 settle, refill 13 + 21 + 33 = **67 FLOP**, ±48 voucher, dan ±14 FLOP fee. Dua pertiga fee itu berasal dari miner baru yang gagal 0 dari 7, dan ini yang diperbaiki di v6. Detailnya di [ECONOMICS.md §7](docs/ECONOMICS.md#7-hasil-nyata-satu-malam-v5-1314-des-2026).
 
 Sebaliknya, **satu sesi gagal** di fee tinggi menghabiskan sekitar **1,3–1,9 FLOP** untuk biaya buka dan refund, dengan nol voucher. Seluruh desain toolkit ini berfokus untuk **menghindari sesi gagal**.
 
@@ -200,6 +202,9 @@ Sebaliknya, **satu sesi gagal** di fee tinggi menghabiskan sekitar **1,3–1,9 F
 ## 7. Perintah berguna
 
 ```bash
+# rekam jejak miner (sukses/gagal, terbukti/diistirahatkan)
+node bin/flop-loop.mjs --stats
+
 # saldo + voucher (hanya baca)
 node bin/flop-voucher.mjs <alamat-agent>
 

@@ -7,7 +7,9 @@
 | `start — wallet …` | Loop mulai | – |
 | `plan: fees 55.0x (high), free 8.78, escrow 3.3 …` | Keputusan escrow untuk sesi berikutnya | – |
 | `session #N today → https://mXX…` | Sesi dimulai. **Jangan Ctrl+C sekarang.** | Tunggu 1–7 menit |
-| `SETTLED ✅ 3.3 FLOP to …` | Miner dibayar, voucher masuk | Aman untuk Ctrl+C dalam 90 detik |
+| `SETTLED ✅ 3.3 FLOP to … [4✓/1✗ proven]` | Miner dibayar, voucher masuk. Di dalam kurung: rekam jejak miner. | Aman untuk Ctrl+C dalam 90 detik |
+| `LATE SETTLED ✅ …` | CLI sempat menyerah, tapi miner tetap menagih. Dihitung sukses. | – |
+| `… escrow 1.5 (probe) …` | Miner belum terbukti, jadi diuji dengan escrow kecil | – |
 | `session CLI took too long — stopping it` | Miner lambat atau macet | Otomatis: refund lalu ganti miner |
 | `session not settled (…)` | Sesi gagal | Otomatis: channel masuk antrean refund |
 | `channel 0x… can be refunded, but fee multiplier is X > Y — waiting` | Escrow aman, menunggu fee murah | – |
