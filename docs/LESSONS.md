@@ -64,3 +64,7 @@ Setiap insiden di bawah benar-benar terjadi saat membangun toolkit ini di FLOP T
 ## 14. Channel kecil yang tertahan lebih mahal di-refund daripada isinya
 **Kejadian.** 15 Des dini hari Silk Nodes menunjukkan 10,27 FLOP tertahan di 8 channel, sementara loop hanya melacak 1. Pada fee 94×, biaya refund kedelapannya ±10,6 FLOP, lebih besar dari isinya.
 **Hasil skema (v7.2/v8).** `--recover` menerima banyak ID sekaligus, refund digabung dalam satu `utility.batchAll`, dan refund yang tidak sepadan ditunda sampai fee turun.
+
+## 15. Saldo 0,22 FLOP: cadangan tidak menghitung fee buka channel
+**Kejadian.** 16 Des, fee ±100×. Loop berhenti dengan saldo 0,22 FLOP karena fee buka channel memakan cadangan refund. Saat itu juga faucet resmi kosong (`FAUCET_NOT_OPEN` / `low_balance`), dan klaim bergantung pada bot terpisah yang sedang menahan diri.
+**Hasil skema (v9).** Penjaga saldo menghitung fee buka (terukur) + fee refund (dari chain) untuk setiap channel, dan loop mengklaim refill sendiri dengan log lengkap. Lihat [SCHEMES.md §14](SCHEMES.md#14-penjaga-saldo-dan-faucet-bawaan-v9).

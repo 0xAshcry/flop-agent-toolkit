@@ -45,8 +45,8 @@ Dokumen detail ada di folder [`docs/`](docs/):
 
 | Komponen | File | Fungsi |
 |---|---|---|
-| **Agent loop** | `bin/flop-loop.mjs` | Membelanjakan saldo ke miner lewat `flop session run`, me-refund channel gagal, mengatur escrow sesuai saldo & fee, dan memutuskan kapan klaim refill |
-| **Bot faucet** | `bin/flop-faucet-loop.zsh` | Mengklaim refill faucet dengan nonce yang aman (tidak pernah klaim ganda) dan jeda yang ramah Cloudflare |
+| **Agent loop** | `bin/flop-loop.mjs` | Membelanjakan saldo ke miner lewat `flop session run`, me-refund channel gagal, mengatur escrow sesuai saldo & fee, **menjaga saldo cukup untuk refund**, dan (sejak v9) **mengklaim refill faucet sendiri** lalu lanjut otomatis |
+| **Bot faucet** (opsional sejak v9) | `bin/flop-faucet-loop.zsh` | Bot klaim terpisah. Hanya dipakai dengan `FAUCET=bot`; bawaan v9 sudah mengklaim dari dalam loop |
 | **Installer bot (macOS)** | `bin/install-faucet-bot.zsh` | Memasang bot faucet sebagai layanan latar `launchd` |
 | Cek saldo & voucher | `bin/flop-voucher.mjs` | Saldo FLOP (free/reserved/frozen) dan voucher Agent, hanya membaca |
 | Cek channel | `bin/flop-channel.mjs` | Status satu compute channel, hanya membaca |
@@ -87,6 +87,8 @@ flowchart LR
     L & F & CLI -. pakai .-> K
 ```
 
+> **Sejak v9 (bawaan `FAUCET=builtin`)** loop mengklaim refill sendiri, jadi bot faucet terpisah tidak diperlukan. Bagian di bawah berlaku untuk mode lama `FAUCET=bot`.
+
 Kedua proses berkomunikasi **lewat dua file kecil** di folder agent:
 
 | File | Dibuat oleh | Artinya |
@@ -117,8 +119,8 @@ cp config/flop.env.example ~/.flop-agent/flop.env
 chmod 600 ~/.flop-agent/agent-hot.json ~/.flop-agent/flop.env
 nano ~/.flop-agent/flop.env        # isi FLOP_KEY_PASSWORD
 
-# 4. Bot faucet di latar (macOS). Untuk Linux lihat docs/SETUP.md
-zsh bin/install-faucet-bot.zsh
+# 4. (Opsional, hanya untuk FAUCET=bot) bot faucet di latar (macOS)
+# zsh bin/install-faucet-bot.zsh
 
 # 5. Agent loop (biarkan Terminal terbuka, laptop menyala)
 caffeinate -i node bin/flop-loop.mjs
@@ -172,6 +174,7 @@ Penjelasan lengkap tiap skema, termasuk alasan dan angkanya, ada di [docs/SCHEME
 | 9 | **Klaim faucet aman-nonce** | Hasil yang belum pasti dicek ulang dengan nonce yang sama, jadi tidak ada klaim ganda. |
 | 10 | **Jeda acak 3–4 menit ke faucet** | Request terlalu sering (±60 detik) membuat IP diblokir Cloudflare sekitar 1 jam. |
 | 11 | **Satu instance saja** (lock file) | Dua loop tidak bisa saling tabrak nonce atau saldo. |
+| 14 | **Penjaga saldo + faucet bawaan** (v9) | Saldo tidak pernah habis selagi ada channel yang mungkin perlu refund. Saat saldo tidak cukup untuk sesi yang aman, loop langsung mengklaim refill sendiri (menunggu jendela 24 jam, nonce aman, retry saat sibuk/kosong, semua tercatat di log) lalu lanjut belanja begitu refill masuk. |
 | 13 | **Offer bertanda tangan + tracker settle + refund gabungan** (v8) | Lebih sedikit `pendingAck`, miner dipilih dari yang benar-benar sedang settle, dan banyak refund dibayar dengan satu fee. |
 | 12 | **Sesi paralel + refund di latar belakang** (v7) | Sesi gagal tidak lagi menahan loop ±20 menit. Beberapa miner dipakai sekaligus, beberapa model (14b/8b/4b/32b) dipilih otomatis, dan transaksi wallet diantrekan supaya nonce tidak tabrakan. |
 

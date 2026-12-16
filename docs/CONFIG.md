@@ -58,6 +58,19 @@ Batas 50× dari CLI resmi ada di SDK (`DEFAULT_SDK_MAX_FEE_MULTIPLIER_RAW`). Men
 | `EARLY_CLAIM_BELOW` | `15` | Klaim bonus hanya kalau saldo di bawah ini |
 | `PAID_SHARE` | `1` | Porsi escrow yang dihitung faucet sebagai spend. Pengamatan: refill = `floor(2 × escrow)`. |
 | `STOP_PCT` | `0` | Opsional: pause juga saat saldo ≤ X% dari saldo tertinggi (0 = mati) |
+| `FAUCET` | `builtin` | `builtin`: loop mengklaim refill sendiri (v9). `bot`: serahkan ke `flop-faucet-loop.zsh` lewat `claim-gate`/`claim-now`. Jangan jalankan keduanya bersamaan. |
+| `FAUCET_BUSY_S` | `180` | Faucet sibuk / "not forwarded": coba lagi setelah sekian detik + acak 0–60 |
+| `FAUCET_EMPTY_S` | `900` | Faucet resmi kehabisan dana (`FAUCET_NOT_OPEN`, `low_balance`): cek lagi setelah sekian detik |
+| `FAUCET_UNKNOWN_S` | `1860` | Hasil klaim tidak pasti: cek ulang dengan **nonce yang sama** setelah sekian detik |
+
+### Penjaga saldo (v9)
+
+| Variabel | Bawaan | Arti |
+|---|---|---|
+| `REFUND_KEEP_X` | `1.5` | Simpan sekian kali fee refund (dibaca dari chain) untuk setiap channel yang mungkin perlu refund: yang sedang jalan, yang di antrean, dan sesi baru |
+| `RESERVE` | `0.8` | Batas bawah cadangan per channel |
+
+Fee buka channel diukur dari sesi sebelumnya (saldo turun dikurangi escrow) dan diskalakan ke fee multiplier saat ini.
 
 ## Miner dan sesi
 

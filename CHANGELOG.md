@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.4.0 — 2026-12-16 (loop v9)
+- Balance guard: a session starts only if the balance covers escrow + open fee (measured from earlier opens, scaled to the current multiplier) + a refund reserve for every channel that may need one (running + queued + new). The refund fee is read from the chain (`REFUND_KEEP_X`).
+- Built-in faucet lane (`FAUCET=builtin`, default): the loop claims the refill itself when it cannot afford a safe session — waits for the 24 h window, one persisted nonce until a final answer, busy retries every 3–4 min, longer waits while the faucet is empty, reconcile on unknown outcomes — then resumes as soon as the refill lands. `FAUCET=bot` keeps the old claim-gate/claim-now hand-off.
+- Warns at start when the separate launchd faucet bot is still running.
+- Docs: SCHEMES §14, LESSONS #15, CONFIG faucet and balance guard, README.
+
 ## 1.3.0 — 2026-12-15 (loop v8)
 - Sessions open with `--via auto` and the official signed-offer indexer (`SESSION_VIA`, `FLOP_INDEXER_URL`); falls back to `--via force` automatically on an older CLI.
 - Public settle tracker (`TRACKER_URL`, default flop.trackingport.com): miners settling right now rank first after your proven ones; untested miners with a poor tracked success rate are skipped; active tracked miners with an endpoint become candidates.

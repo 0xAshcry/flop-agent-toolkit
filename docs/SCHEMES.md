@@ -15,6 +15,7 @@ Setiap skema di bawah lahir dari masalah nyata saat menjalankan agent di FLOP Te
 - [11. Satu instance dan batas harian](#11-satu-instance-dan-batas-harian)
 - [12. Sesi paralel dan antrean refund di latar belakang (v7)](#12-sesi-paralel-dan-antrean-refund-di-latar-belakang-v7)
 - [13. Offer bertanda tangan, tracker settle, refund gabungan (v8)](#13-offer-bertanda-tangan-tracker-settle-refund-gabungan-v8)
+- [14. Penjaga saldo dan faucet bawaan (v9)](#14-penjaga-saldo-dan-faucet-bawaan-v9)
 
 ---
 
@@ -265,3 +266,32 @@ Diadaptasi dari [khenzarr/flop-agent](https://github.com/khenzarr/flop-agent) da
 **Yang sengaja tidak diambil.** Referensi memakai escrow sekecil mungkin (110% dari minimum offer). Di sini refill faucet = 2× escrow yang settle, dan data menunjukkan escrow 6 lebih murah per voucher daripada 2, jadi escrow dinamis (maks. 6) tetap dipakai.
 
 **Setelan:** `SESSION_VIA`, `FLOP_INDEXER_URL`, `TRACKER_URL`, `TRACK_MIN_RATE`, `TRACK_BAD_RATE`, `MODEL_RANK`, `REFUND_BATCH`, `NO_THINK`, `LOOP_RPC_FALLBACK`.
+
+---
+
+## 14. Penjaga saldo dan faucet bawaan (v9)
+
+**Masalah.** 16 Des, di fee ±100×, loop berhenti dengan saldo **0,22 FLOP**. Cadangan lama (`RESERVE` / persentase escrow) tidak memperhitungkan **fee buka channel**, yang di fee setinggi itu bisa lebih dari 1 FLOP. Kalau sesi terakhir gagal, tidak ada saldo untuk me-refund escrow-nya. Selain itu, klaim refill bergantung pada bot terpisah: loop hanya menulis `claim-now`, dan kalau bot tertahan atau mati, tidak ada yang mengklaim.
+
+**Penjaga saldo.**
+1. Fee refund dibaca langsung dari chain (`paymentInfo` transaksi `timeout`) pada multiplier saat ini.
+2. Fee buka channel diukur dari sesi sebelumnya: saldo sebelum − saldo sesudah − escrow. Nilainya diskalakan ke multiplier saat ini. Sebelum ada pengukuran, dipakai perkiraan aman (3× fee refund).
+3. Sesi baru hanya dimulai kalau `saldo ≥ escrow + fee buka + cadangan × (sesi jalan + antrean refund + 1)`, dengan cadangan = `max(RESERVE, REFUND_KEEP_X × fee refund)`.
+
+Hasilnya, setiap channel yang mungkin gagal selalu punya dana untuk direfund.
+
+**Faucet bawaan (`FAUCET=builtin`).**
+1. Begitu saldo tidak cukup untuk satu sesi yang aman, loop pause dan jalur faucet di dalam loop mulai bekerja.
+2. Kalau 3 refill sudah dipakai dalam 24 jam, jalur faucet menunggu jendela berikutnya dan mencatat jamnya di log.
+3. Satu nonce dipakai sampai ada jawaban final, dan disimpan di file status, jadi tetap sama walaupun loop di-restart.
+4. Jawaban faucet ditangani begini:
+   - sibuk / "not forwarded": coba lagi 3–4 menit kemudian dengan nonce yang sama;
+   - faucet kosong (`FAUCET_NOT_OPEN`, `low_balance`): cek lagi tiap ±15 menit;
+   - dibatasi (429 / limit): tunggu sesuai `retry after`, minimal 30 menit;
+   - hasil tidak pasti: cek ulang dengan nonce yang sama setelah ±31 menit;
+   - berhasil: tunggu saldo naik. Begitu refill masuk, loop langsung lanjut belanja.
+5. Semua langkah tercatat di `~/flop-loop.log` dengan awalan `faucet:`.
+
+**Pindah dari bot lama.** Hentikan bot `launchd` supaya hanya satu proses yang mengklaim (perintahnya muncul di log saat loop start). Untuk tetap memakai bot, jalankan loop dengan `FAUCET=bot`.
+
+**Setelan:** `FAUCET`, `FAUCET_BUSY_S`, `FAUCET_EMPTY_S`, `FAUCET_UNKNOWN_S`, `REFUND_KEEP_X`, `RESERVE`.
