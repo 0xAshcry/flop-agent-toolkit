@@ -68,3 +68,9 @@ Setiap insiden di bawah benar-benar terjadi saat membangun toolkit ini di FLOP T
 ## 15. Saldo 0,22 FLOP: cadangan tidak menghitung fee buka channel
 **Kejadian.** 16 Des, fee ±100×. Loop berhenti dengan saldo 0,22 FLOP karena fee buka channel memakan cadangan refund. Saat itu juga faucet resmi kosong (`FAUCET_NOT_OPEN` / `low_balance`), dan klaim bergantung pada bot terpisah yang sedang menahan diri.
 **Hasil skema (v9).** Penjaga saldo menghitung fee buka (terukur) + fee refund (dari chain) untuk setiap channel, dan loop mengklaim refill sendiri dengan log lengkap. Lihat [SCHEMES.md §14](SCHEMES.md#14-penjaga-saldo-dan-faucet-bawaan-v9).
+
+## 16. Voucher sekarang mengikuti inference, bukan escrow
+**Kejadian.** 17 Des, FLOP mengganti cara hitung voucher: Agent dapat voucher dari inference yang benar-benar dibayar, Miner dari fee yang benar-benar diterima. Hasil ukur komunitas: Gn 30.583 → voucher ±0,0006; satu sesi 3 turn dengan aggregateGn 52.231 → ±0,001. Loop v9 masih memakai jawaban 120 token, jadi Gn per sesi sangat kecil.
+**Yang dicek di CLI/SDK.** `flop session run` selalu 1 turn per channel, dan cooperative close membayar seluruh escrow ke miner. Multi-turn satu channel hanya ada lewat `LongSession` SDK (dipakai `flop launch … --pay wallet`). Faucet masih membayar refill 2 × escrow settle, jadi escrow besar tetap membiayai diri sendiri; escrow kecil tidak menambah voucher.
+**Hasil skema (v9.1).** Jawaban panjang (2048 token, prompt ~1500 kata), thinking tidak dimatikan, token dipotong otomatis per miner kalau jatahnya kurang, dan `ESCROW_MODE=auto` yang pindah ke escrow minimum begitu faucet berhenti mengikuti escrow.
+

@@ -5,7 +5,7 @@ Semua angka di sini berasal dari transaksi nyata di FLOP Testnet pada 13–14 De
 ## 1. Tiga rumus dasar
 
 ```
-voucher Agent        = escrow yang settle ke miner                      (1 : 1)
+voucher Agent        = sejak 17 Des: inference yang dibayar, ≈ min(escrow, Gn × harga)   (sebelumnya 1 : 1 dengan escrow)
 refill faucet        = max(10, floor(2 × escrow settle sejak grant))    (maks 1.000 / 24 jam / wallet)
 ```
 
@@ -106,3 +106,10 @@ Kebocoran terbesar adalah mencoba miner baru dengan escrow besar setiap kali min
 | Biaya per voucher | ±1,4–1,5 FLOP (vs ±1,2 pada preset komunitas di escrow 6) |
 
 Pelajarannya: yang paling menentukan efisiensi adalah **fee multiplier saat loop jalan**, bukan desain loop. Di fee 30–40× biaya per kegagalan sekitar ⅓ dari fee 85×. v7 menunggu fee turun (`MAX_FEE_MULT`) dan membatasi escrow ke 6.
+
+## 9. Sistem voucher baru (17 Des 2026) dan v9.1
+- Voucher Agent tidak lagi sama dengan escrow. Ukuran komunitas: ±0,00000002 voucher per Gn (Gn 30.583 → ±0,0006; Gn 52.231 → ±0,001). Voucher era escrow akan disesuaikan sebelum perdagangan voucher dibuka.
+- `flop session run` membayar seluruh escrow ke miner saat cooperative close. Escrow tidak menaikkan voucher, tetapi masih menaikkan refill faucet (2 × escrow settle). Selama aturan faucet itu berlaku, escrow besar tetap paling hemat untuk saldo.
+- Yang menaikkan voucher: Gn per sesi (token output + konteks). Karena itu v9.1 meminta 2048 token per sesi; fee buka channel tetap sama.
+- Langkah berikutnya yang paling hemat fee: multi-turn dalam satu channel (`LongSession`), karena fee buka dibayar sekali untuk banyak turn.
+

@@ -85,7 +85,10 @@ Fee buka channel diukur dari sesi sebelumnya (saldo turun dikurangi escrow) dan 
 | `PROVEN_MIN_OK` | `2` | Jumlah settle minimal supaya miner dianggap terbukti … |
 | `PROVEN_MIN_RATE` | `0.6` | … dengan tingkat sukses minimal ini, dihitung `(ok+1)/(ok+gagal+2)` |
 | `PROBE_ESCROW` | `0` | Escrow untuk miner belum terbukti. `0` = lantai mode fee (0,5 / 1,5 / 3,3). |
-| `MAX_TOKENS` | `120` | Token jawaban per sesi. Token kecil = cepat dan jarang macet. |
+| `MAX_TOKENS` | `2048` | Token jawaban per sesi. Sejak voucher mengikuti Gn (v9.1), jawaban panjang = voucher lebih besar tanpa tambahan fee. |
+| `MIN_TOKENS` | `256` | Batas bawah saat token sebuah miner dipotong karena jatah terkalibrasinya kurang |
+| `LOOP_PROMPTS_FILE` | *(kosong)* | File berisi prompt sendiri, satu per baris. Kosong = 8 prompt panjang bawaan. |
+| `ESCROW_MODE` | `auto` | `auto`: rencana saldo selama refill faucet ≈ 2 × escrow settle, pindah ke minimum offer kalau aturan faucet berubah. `plan`: selalu rencana saldo. `min`: selalu minimum offer miner. |
 | `MAX_DURATION` | `300` | Umur channel (detik ≈ blok). Pendek = refund cepat kalau gagal. |
 | `SESSION_TIMEOUT` | `600` | CLI dihentikan setelah sekian detik (minimal `MAX_DURATION`+60). Lebih panjang = lebih banyak settle yang lambat tertangkap. |
 | `MAX_SESSIONS_PER_DAY` | `60` | Rem darurat (dihitung sendiri oleh loop, bukan aturan resmi) |
@@ -109,7 +112,7 @@ Fee buka channel diukur dari sesi sebelumnya (saldo turun dikurangi escrow) dan 
 | `TRACKER_URL` | `https://flop.trackingport.com/api/miners` | Statistik settle publik per miner. Kosongkan untuk mematikan. |
 | `TRACK_MIN_RATE` | `0.7` | Tingkat sukses 24 jam di tracker yang dianggap "bagus" |
 | `TRACK_BAD_RATE` | `0.4` | Miner yang belum terbukti untukmu dilewati kalau di tracker suksesnya di bawah ini (minimal 20 channel dibuka) |
-| `NO_THINK` | `1` | Tambahkan `/no_think` ke prompt Qwen: jawaban pendek dan cepat, jadi lebih jarang timeout |
+| `NO_THINK` | `0` | `1` = tambahkan `/no_think` ke prompt Qwen (jawaban lebih pendek). Bawaan mati sejak v9.1 karena token thinking ikut dihitung sebagai inference. |
 
 Kalau CLI `flop` kamu terlalu lama dan belum kenal `--via auto` atau `--indexer`, loop otomatis kembali ke `--via force` dan mencatatnya di log. Perbarui dengan `npm i -g @flop-labs/cli@latest`.
 

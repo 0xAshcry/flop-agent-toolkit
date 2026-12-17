@@ -23,6 +23,8 @@ The detailed documentation is in Indonesian in [`docs/`](docs/), with diagrams i
 | `bin/flop-voucher.mjs` · `flop-channel.mjs` · `flop-findchan.mjs` | Read-only: balance and vouchers, one channel, find a channel ID by block |
 | `bin/flop-timeout.mjs` · `flop-send.mjs` | Manual refund of an expired channel and transfers between your wallets (both ask `y` first) |
 
+**v9.1 (18 Dec): vouchers now follow paid inference (Gn), not escrow — the loop asks for long answers (2048 tokens), halves the token cap per miner when its calibrated allowance is too small, and `ESCROW_MODE=auto` switches to each miner's minimum escrow if the faucet refill stops tracking 2 × settled escrow.**
+
 **Since v9 the loop claims the faucet refill itself (`FAUCET=builtin`, default) and keeps enough balance for every possible refund; the separate bot is only needed with `FAUCET=bot`.** In bot mode, the loop and the faucet bot coordinate through two files in the agent folder. `claim-gate` means "the loop is spending, hold claims". `claim-now` means "spend collected, claim the refill now". This way each claim covers all spend since the last grant, which matters because the faucet gives only about 3 grants per IP per day.
 
 ## Quick start

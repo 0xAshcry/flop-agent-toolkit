@@ -1,5 +1,15 @@
 # Changelog
 
+## 1.4.1 — 2026-12-18 (loop v9.1)
+Menyesuaikan dengan sistem voucher baru (17 Des): voucher Agent sekarang mengikuti inference yang benar-benar dibayar (Gn), bukan besar escrow.
+- `MAX_TOKENS` bawaan 2048 (sebelumnya 120). Prompt bawaan diganti 8 permintaan jawaban panjang (~1500 kata); bisa pakai daftar sendiri lewat `LOOP_PROMPTS_FILE` (satu prompt per baris).
+- `NO_THINK` bawaan `0`: token "thinking" Qwen juga inference yang dibayar.
+- Batas token per miner: kalau miner menolak settle karena jatah terkalibrasinya kurang (`cannot settle within its calibrated lifetime`), loop memotong token miner itu jadi separuh (minimal `MIN_TOKENS`, bawaan 256), memberi jeda, dan **tidak** mencatatnya sebagai kegagalan miner.
+- `ESCROW_MODE` (`auto` bawaan, `plan`, `min`). `auto` memeriksa setiap refill: selama refill masih ≈ 2 × escrow yang settle, escrow tetap mengikuti rencana saldo (escrow besar membiayai diri sendiri lewat faucet). Kalau dua refill berturut-turut jauh di bawah itu, loop pindah ke escrow minimum offer miner. `min` langsung memakai minimum offer.
+- Log `SETTLED` menampilkan jumlah token dan `finish_reason`; `--stats` menampilkan total token settle, aturan faucet yang terdeteksi, dan batas token per miner.
+- Docs: LESSONS #16, CONFIG, ECONOMICS §1 dan §9.
+
+
 ## 1.4.0 — 2026-12-16 (loop v9)
 - Balance guard: a session starts only if the balance covers escrow + open fee (measured from earlier opens, scaled to the current multiplier) + a refund reserve for every channel that may need one (running + queued + new). The refund fee is read from the chain (`REFUND_KEEP_X`).
 - Built-in faucet lane (`FAUCET=builtin`, default): the loop claims the refill itself when it cannot afford a safe session — waits for the 24 h window, one persisted nonce until a final answer, busy retries every 3–4 min, longer waits while the faucet is empty, reconcile on unknown outcomes — then resumes as soon as the refill lands. `FAUCET=bot` keeps the old claim-gate/claim-now hand-off.
