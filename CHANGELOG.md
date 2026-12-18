@@ -1,5 +1,17 @@
 # Changelog
 
+## 1.5.1 — 2026-12-19 (loop v10.1)
+Mengikuti resep long session yang terbukti di chain (Qwen3-14B, 4 turn, prompt ±40K token yang sama tiap turn, 256 token, escrow 0,5 → 7,5 juta Gn, voucher 0,15, settle PAID).
+- `LONG_PROMPT=same` (bawaan): setiap turn mengirim **prompt yang sama** yang mengisi sebagian besar konteks model (`LONG_PROMPT_CHARS`, bawaan 110.000 karakter ≈ 30–35K token; batas Qwen3-14B 40.960 token). `chat` = pertanyaan lanjutan v10.
+- Rumus Gn kuadratik (`G_n = (2·P·N + 4·d_attn·n_layer·N(N+1)/2)/1e9`, dikalibrasi ke Qwen3-14B) untuk perkiraan, batas sesi (`GN_CAP_SESSION` bawaan 8 juta di mode ini) dan log.
+- Escrow mode long = `max(LONG_ESCROW, minimum offer)` (bawaan 0,5); miner yang minta lebih dari `LONG_ESCROW_MAX` (bawaan 1) dilewati. Sebelumnya mengikuti rencana saldo (3,3), padahal voucher dibatasi Gn.
+- Gate kapasitas on-chain sebelum open: `free = burst cap − reservasi aktif ≥ rate` (menunggu sampai `LONG_CAP_WAIT_S`), dan `need = Gn/rate ≤ 0,6 × blok jendela`. Gagal gate = tidak dihitung, miner dijeda.
+- Turn yang gagal sementara (5xx, timeout, socket) diulang hingga 2× dengan requestId yang sama (tidak bayar dobel). Allowance sebelum close ditunggu oleh `LongSession` sendiri.
+- `LONG_TIMEOUT` 2.400 s, `LONG_MIN_OFFER_S` 2.400 s (≈1.200 blok), `LONG_WINDOW_S` 3.600 s.
+- `MinerCapacityFullyReserved`, `no live signed offer`, `OfferNonceUsed` tidak dihitung sebagai kesalahan miner.
+- Tidak diambil dari resep: multi-wallet (tetap satu wallet) dan scraper situs pihak ketiga.
+
+
 ## 1.5.0 — 2026-12-19 (loop v10)
 Long sessions: beberapa turn dalam **satu channel**, memakai `LongSession` dari SDK (`flop session run` selalu 1 turn).
 - `SESSION_TURNS` (repo: `1` = perilaku lama; disarankan `4`). Turn 2..N adalah pertanyaan lanjutan atas dokumen yang sama, jadi setiap turn memproses ulang seluruh percakapan: Gn tumbuh per turn, fee open dibayar sekali.

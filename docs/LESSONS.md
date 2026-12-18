@@ -83,3 +83,8 @@ Setiap insiden di bawah benar-benar terjadi saat membangun toolkit ini di FLOP T
 **Yang dicek.** CLI 0.12.3 `flop session run` masih 1 turn. `LongSession` di SDK (dipakai `flop launch … --pay wallet`) mendukung banyak turn, top-up, jurnal dan batas fee sendiri.
 **Hasil skema (v10).** Loop menjalankan `LongSession` lewat proses anak, dokumen ±60K karakter sebagai konteks, 4 turn × 256 token, jurnal per sesi, dan hasil yang diformat sama dengan CLI. Perhatikan: cooperative close membayar seluruh escrow, dan strategi konteks besar sedang dikritik (issue #3326), jadi `GN_CAP_SESSION` tetap ada.
 
+## 19. Resep 4-turn yang terbukti
+**Kejadian.** Resep komunitas `offer-4turn-parallel`: 6 channel settle PAID, 4 turn × prompt 40.367 token yang sama × 256 token di Qwen3-14B, escrow 0,5 → 7.503.124 Gn, voucher 0,1501 per sesi, biaya ±3,1 FLOP pada fee ±94×.
+**Pelajaran.** (1) Gn tumbuh kuadratik terhadap panjang konteks, jadi satu prompt hampir penuh lebih efisien daripada percakapan yang tumbuh. (2) Escrow di atas kebutuhan tidak menambah voucher. (3) Close sebelum allowance (`Gn ≤ cap × blok berlalu`) gagal dengan `SettlementExceedsCalibrationCap`. (4) Pilih miner dengan kapasitas bebas dan `need ≤ 0,6 × maxDuration`.
+**Hasil skema (v10.1).** Semua poin di atas, untuk satu wallet. Bagian multi-wallet dari resep sengaja tidak diterapkan.
+

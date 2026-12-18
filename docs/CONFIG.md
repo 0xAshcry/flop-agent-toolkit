@@ -86,6 +86,11 @@ Fee buka channel diukur dari sesi sebelumnya (saldo turun dikurangi escrow) dan 
 | `PROVEN_MIN_RATE` | `0.6` | … dengan tingkat sukses minimal ini, dihitung `(ok+1)/(ok+gagal+2)` |
 | `PROBE_ESCROW` | `0` | Escrow untuk miner belum terbukti. `0` = lantai mode fee (0,5 / 1,5 / 3,3). |
 | `SESSION_TURNS` | `1` | v10: jumlah turn per channel. `>1` memakai `LongSession` SDK (satu fee open untuk semua turn, Gn tumbuh per turn). Disarankan `4`. |
+| `LONG_PROMPT` | `same` | v10.1: `same` = prompt penuh yang sama tiap turn; `chat` = pertanyaan lanjutan |
+| `LONG_PROMPT_CHARS` | `110000` | Panjang prompt mode `same` (≈ chars/3,6 token). Jaga di bawah batas konteks model (Qwen3-14B 40.960 token). |
+| `LONG_ESCROW` / `LONG_ESCROW_MAX` | `0.5` / `1` | Escrow mode long; miner dengan minimum offer di atas MAX dilewati |
+| `LONG_TIMEOUT` | `2400` | Batas total satu long session (termasuk menunggu allowance sebelum close) |
+| `LONG_CAP_WAIT_S` | `120` | Lama menunggu kapasitas miner kosong sebelum dilewati |
 | `MODEL_ONLY` | *(kosong)* | Hanya model ini, dipisah koma (contoh `qwen/qwen3-14b`). Kosong = semua. |
 | `MAX_TOKENS` | `1024` (`256` bila `SESSION_TURNS>1`) | Token jawaban per sesi. Output adalah bagian paling lambat bagi miner; 2048 + thinking sering timeout (v9.1). |
 | `CONTEXT_CHARS` | `16000` | Panjang potongan dokumen per sesi (≈ 4K token). Token input ikut dihitung sebagai Gn dan cepat diproses miner. `0` = tanpa konteks. |
