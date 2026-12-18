@@ -115,3 +115,16 @@ Pelajarannya: yang paling menentukan efisiensi adalah **fee multiplier saat loop
 - Analisis komunitas 17 Des: **50 juta Gn = 1 voucher**; 675 sesi yang membelanjakan 8.097 FLOP hanya menghasilkan ±5,78 voucher. Token input dihitung sama dengan output, ±32 Gn per token di Qwen3-14B.
 - Karena itu v9.2 mengambil Gn dari konteks (cepat diproses miner) dan membatasi sesi di ±250K Gn (±0,005 voucher per sesi), batas yang diusulkan di issue #3326.
 
+## 10. Sisi miner: yang dihitung hanya Gn yang settle (laporan komunitas, 18 Des)
+Laporan operator Qwen3-32B di satu A6000 (32 request paralel, harga hosting minimum 0,5):
+
+| Tanggal (WIB+1) | Order | Settle | Gn settle |
+|---|---|---|---|
+| 14 Des | 314 | 139 | ±26,6 juta |
+| 15 Des | 470 | 419 | ±17,7 juta |
+| 16 Des | 702 | 581 | ±24,8 juta |
+
+- Jumlah order dan jumlah turn tidak dihitung; yang dihitung **Gn yang benar-benar settle on-chain**. Pada 50 juta Gn = 1 voucher, 20 juta Gn/hari ≈ 0,4 voucher.
+- Order jawaban panjang praktis hanya sanggup diselesaikan GPU kelas H100; GPU menengah (A6000, RTX 5080) andal untuk jawaban pendek. Ini sejalan dengan pilihan v9.2: konteks sedang + output ≤ 1024 token, supaya miner biasa tetap bisa settle.
+- Usulan (belum resmi) cara hitung porsi miner: E = total Gn harian dari order yang akhirnya settle; S = E ÷ total Gn settle jaringan hari itu, dengan order raksasa dipotong di p99.
+
