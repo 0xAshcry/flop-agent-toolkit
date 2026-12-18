@@ -1,5 +1,15 @@
 # Changelog
 
+## 1.4.2 — 2026-12-18 (loop v9.2)
+v9.1 (jawaban 2048 token + thinking) membuat sesi mentok timeout 600 s. Sementara itu analisis komunitas menunjukkan token input dihitung sama dengan token output, dan ada usulan batas Gn per sesi (issue #3326).
+- Prompt sekarang = tugas pendek + potongan dokumen nyata (`CONTEXT_CHARS`, bawaan 16.000 karakter ≈ 4K token). Sumber: `LOOP_CONTEXT_DIR` (.md/.txt/.js/.mjs/.py/.json) atau, bawaan, kode loop ini sendiri. Baris yang mirip kunci/seed/password tidak pernah dikirim.
+- 6 tugas bawaan (review, brief, audit, penjelasan awam, checklist, release notes), jawaban < 400 kata. `LOOP_PROMPTS_FILE` tetap bisa dipakai untuk tugas sendiri.
+- Batas Gn per sesi `GN_CAP_SESSION` (bawaan 250.000, sesuai usulan #3326) dengan `GN_PER_TOKEN` 32: panjang konteks dipotong otomatis supaya konteks + output tetap di bawah batas.
+- Bawaan kembali `MAX_TOKENS=1024` dan `NO_THINK=1`.
+- Sesi yang timeout memotong batas token miner itu jadi separuh (minimal `MIN_TOKENS`).
+- Log `SETTLED` menampilkan token output dan perkiraan Gn sesi.
+
+
 ## 1.4.1 — 2026-12-18 (loop v9.1)
 Menyesuaikan dengan sistem voucher baru (17 Des): voucher Agent sekarang mengikuti inference yang benar-benar dibayar (Gn), bukan besar escrow.
 - `MAX_TOKENS` bawaan 2048 (sebelumnya 120). Prompt bawaan diganti 8 permintaan jawaban panjang (~1500 kata); bisa pakai daftar sendiri lewat `LOOP_PROMPTS_FILE` (satu prompt per baris).

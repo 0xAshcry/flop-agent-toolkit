@@ -44,7 +44,7 @@ import { execSync, spawn } from "node:child_process";
 import { readFileSync, writeFileSync, appendFileSync, existsSync, unlinkSync } from "node:fs";
 import { homedir } from "node:os";
 
-const VERSION = "v9";
+const VERSION = "v9.1";
 const HOME = homedir();
 const AGENT_DIR = process.env.FLOP_AGENT_DIR || `${HOME}/.flop-agent`;
 // ---------- settings ----------
@@ -66,7 +66,11 @@ const ESCROW_MIN = Number(E("ESCROW_MIN", "0.5"));      // absolute floor: >= 0.
 const ESCROW_MAX = Number(E("ESCROW_MAX", "6"));        // hard cap per session (preset data: 6 is cheaper per voucher than 2, and a failure costs less than 10)
 const RESERVE = Number(E("RESERVE", "0.8"));            // minimum kept free for open fee + a possible refund fee
 const STOP_PCT = Number(E("STOP_PCT", "0"));            // optional extra pause at or below this % of the last high (0 = off)
-const MAX_TOKENS = E("MAX_TOKENS", "120");
+const MAX_TOKENS = E("MAX_TOKENS", "2048");          // v9.1: vouchers now follow paid inference (Gn), so ask for long answers
+const MIN_TOKENS = Number(E("MIN_TOKENS", "256"));     // per-miner floor when a miner's calibrated allowance is too small
+// v9.1 escrow mode: auto = follow the faucet rule (refill = 2x settled escrow → keep the balance plan; refill stops
+// tracking escrow → use each miner's minimum offer) · plan = always the balance plan · min = always the offer minimum
+const ESCROW_MODE = E("ESCROW_MODE", "auto");
 const MAX_DURATION = E("MAX_DURATION", "300");          // channel SLA passed to the CLI
 const SESSION_TIMEOUT = Math.max(Number(E("SESSION_TIMEOUT", "600")), Number(MAX_DURATION) + 60);   // kill the CLI after this
 const MAX_PER_DAY = Number(E("MAX_SESSIONS_PER_DAY", "60"));
@@ -83,6 +87,8 @@ const FLOOR_HIGH = Number(E("FLOOR_HIGH", "3.3"));   // ~ miner break-even escro
 const FLOOR_MID = Number(E("FLOOR_MID", "1.5"));
 const ESCROW_FRAC = Number(E("ESCROW_FRAC", "0.33"));      // escrow per session ≈ this share of the free balance
 const PAID_SHARE = Number(E("PAID_SHARE", "1"));      // observed: refill = floor(2 × settled escrow), no 15% cut
+// effective escrow mode (auto follows what the faucet refill showed last; see refill check in the main loop)
+const escrowMinMode = () => ESCROW_MODE === "min" || (ESCROW_MODE === "auto" && st?.faucetRule === "flat");
 const MAX_CLAIMS_24H = Number(E("MAX_CLAIMS_24H", "3"));    // faucet allows ~3 grants per IP per day
 const EARLY_CLAIM_BELOW = Number(E("EARLY_CLAIM_BELOW", "15")); // small balance: take the 10-FLOP minimum early
 // model ranking ("auto"): earlier = preferred. Offers for models not in the list are skipped (empty list = any model).
@@ -96,7 +102,7 @@ const INDEXER = E("FLOP_INDEXER_URL", "https://mailbox.testnet.flop.network");  
 const TRACKER_URL = E("TRACKER_URL", "https://flop.trackingport.com/api/miners"); // public settle tracker ("" = off)
 const TRACK_MIN_RATE = Number(E("TRACK_MIN_RATE", "0.7"));   // tracker 24 h success rate that counts as "good"
 const TRACK_BAD_RATE = Number(E("TRACK_BAD_RATE", "0.4"));   // below this (with enough opens) an untested miner is skipped
-const NO_THINK = E("NO_THINK", "1") !== "0";
+const NO_THINK = E("NO_THINK", "0") !== "0";   // v9.1: off by default — thinking tokens are paid inference too
 const FAUCET = E("FAUCET", "builtin");                       // builtin: this loop claims · bot: hand off to flop-faucet-loop.zsh
 const REFUND_KEEP_X = Number(E("REFUND_KEEP_X", "1.5"));     // keep this many refund fees per channel that may need one
 const FAUCET_BUSY_S = Number(E("FAUCET_BUSY_S", "180"));     // busy / not forwarded: retry after this + up to 60 s
@@ -116,13 +122,23 @@ const LOCK_FILE = `${AGENT_DIR}/loop.lock`;
 const LOG_FILE = `${HOME}/flop-loop.log`;
 const GATE = `${AGENT_DIR}/claim-gate`;      // tells the faucet bot: hold claims while this loop spends
 const CLAIM_NOW = `${AGENT_DIR}/claim-now`;  // tells the faucet bot: spend collected, claim the 2x refill now
-const PROMPTS = [
-  "Explain in 3 sentences how a payment channel between an AI agent and a GPU miner works.",
-  "Give 3 short tips for writing clear technical documentation.",
-  "Summarize in 3 sentences why verifiable AI inference matters.",
-  "Explain in 3 sentences what a validator does in a proof-of-stake network.",
-  "List 3 practical uses of a small language model for a small business.",
+// v9.1: long-answer prompts — the voucher counts processed tokens, so each session asks for a long, detailed answer.
+// Own list: LOOP_PROMPTS_FILE (one prompt per line).
+const PROMPTS_DEFAULT = [
+  "Write a detailed technical guide (about 1500 words) on how a payment channel between an AI agent and a GPU miner works: opening, escrow, verified turns, cooperative close, timeouts and refunds. Use headings and examples.",
+  "Write a complete beginner-to-advanced tutorial (about 1500 words) on writing clear technical documentation, with numbered sections, before/after examples and a final checklist.",
+  "Explain in depth (about 1500 words) why verifiable AI inference matters: threats, attestation, receipts, settlement, trade-offs and three realistic use cases. Use headings.",
+  "Write a long, structured explainer (about 1500 words) on what a validator does in a proof-of-stake network: block production, finality, slashing, uptime, key management and monitoring.",
+  "Write a detailed business plan section (about 1500 words) on 10 practical uses of small language models for a small business, each with workflow, cost, risks and a step-by-step rollout.",
+  "Write a thorough comparison (about 1500 words) of Python, Go and Rust for building backend services: performance, safety, tooling, hiring, and when to pick each. End with a decision table in prose.",
+  "Write a detailed operations runbook (about 1500 words) for running a GPU inference server 24/7: monitoring, alerts, thermal limits, updates, backups, incident response and a weekly checklist.",
+  "Write a long educational article (about 1500 words) on how transformers generate text: tokens, embeddings, attention, KV cache, sampling, context length and why longer context costs more compute.",
 ];
+const PROMPTS = (() => {
+  const f = process.env.LOOP_PROMPTS_FILE;
+  if (f) try { const l = readFileSync(f, "utf8").split("\n").map((x) => x.trim()).filter(Boolean); if (l.length) return l; } catch {}
+  return PROMPTS_DEFAULT;
+})();
 
 if (!process.env.FLOP_KEY_PASSWORD) { console.error(`FLOP_KEY_PASSWORD not found (env or ${AGENT_DIR}/flop.env)`); process.exit(1); }
 const args = process.argv.slice(2);
@@ -294,6 +310,7 @@ function cooling(st, m, now = Date.now()) {
 }
 function recordOk(st, m) { const x = stat(st, m); x.ok++; st.good = st.good || {}; st.good[m] = x.ok; }
 function recordFail(st, m) { const x = stat(st, m); x.fail++; x.lastFail = Date.now(); st.failed = st.failed || {}; st.failed[m] = x.lastFail; }
+const tokFor = (m) => Math.max(MIN_TOKENS, Math.min(Number(MAX_TOKENS), st.tokCap?.[m] || Infinity));
 function minerTag(st, m) { const x = stat(st, m); return `${x.ok}✓/${x.fail}✗${proven(x) ? " proven" : ""}`; }
 function countSettle(st, miner, escrow) {
   recordOk(st, miner);
@@ -537,7 +554,7 @@ function runSession(o, prompt, tag) {
     const a = ["--network", "testnet", "--rpc", RPC, "--rpc-timeout", "60000", "session", "run",
       "--keystore", KEYSTORE, "--password-env", "FLOP_KEY_PASSWORD",
       "--miner", o.miner, "--endpoint", o.endpoint, "--model", o.model, "--prompt", prompt,
-      "--max-flop", String(o.escrow), "--max-tokens", MAX_TOKENS, "--max-duration", MAX_DURATION,
+      "--max-flop", String(o.escrow), "--max-tokens", String(o.tokens || MAX_TOKENS), "--max-duration", MAX_DURATION,
       "--via", viaNow, ...(viaNow !== "force" && INDEXER ? ["--indexer", INDEXER] : []), "--json"];
     const p = spawn(flop, a, { env: process.env });
     let out = "";
@@ -566,7 +583,8 @@ async function session(o, plan, reserve, startBlock) {
   st.count++;
   st.inflight = (st.inflight || []).concat({ sid, startBlock, miner: o.miner, escrow: o.escrow });
   saveState(st);
-  log(`${tag} session #${st.count} today → ${o.endpoint} (${o.miner.slice(0, 8)}…) ${o.model}, escrow ${o.escrow}${o.escrow < plan.escrow ? " (probe)" : ""} [${minerTag(st, o.miner)}] · ${running.size}/${PARALLEL} running`);
+  o.tokens = tokFor(o.miner);
+  log(`${tag} session #${st.count} today → ${o.endpoint} (${o.miner.slice(0, 8)}…) ${o.model}, escrow ${o.escrow}, max ${o.tokens} tok${o.escrow < plan.escrow ? " (probe)" : ""} [${minerTag(st, o.miner)}] · ${running.size}/${PARALLEL} running`);
   try {
     // the CLI signs the channel open in its first seconds: hold the wallet's tx lock meanwhile
     let done;
@@ -587,8 +605,10 @@ async function session(o, plan, reserve, startBlock) {
     if (res.ok !== false && res.cooperative === true && res.settle_tx) {
       countSettle(st, o.miner, o.escrow);
       st.models[o.model] = (st.models[o.model] || 0) + 1;
+      const tok = Number(res.completion_tokens) || 0;
+      st.tokens = (st.tokens || 0) + tok; st.tokensToday = (st.tokensToday || 0) + tok;
       saveState(st);
-      log(`${tag} SETTLED ✅ ${o.escrow} FLOP to ${o.miner.slice(0, 8)}… ${o.model} [${minerTag(st, o.miner)}] tx ${res.settle_tx} — total spent by this loop ${st.spent.toFixed(2)}`);
+      log(`${tag} SETTLED ✅ ${o.escrow} FLOP to ${o.miner.slice(0, 8)}… ${o.model}, ${tok || "?"} tokens (${res.finish_reason || "?"}) [${minerTag(st, o.miner)}] tx ${res.settle_tx} — spent ${st.spent.toFixed(2)}, tokens settled ${st.tokens}`);
       return;
     }
     const id = res.channel || (await findMyChannels(startBlock, o.miner))[0] || null;
@@ -598,7 +618,13 @@ async function session(o, plan, reserve, startBlock) {
       log(`${tag} nothing opened (${msg.slice(0, 140)}) — not counted`);
       return;
     }
-    recordFail(st, o.miner);
+    if (/cannot settle within its calibrated lifetime|calibrated allowance|CalibratedAllowance|TARIFF_EXCEEDS_ESCROW|exceeds the finalized escrow/i.test(msg)) {
+      // the answer was too long for this miner's calibrated allowance (or the escrow): ask it for half next time
+      st.tokCap = st.tokCap || {};
+      st.tokCap[o.miner] = Math.max(MIN_TOKENS, Math.floor(o.tokens / 2));
+      stat(st, o.miner).lastFail = Date.now();   // short break (cooldown), but no failure on its record
+      log(`${tag} ${o.miner.slice(0, 8)}… cannot settle ${o.tokens} tokens in one channel — next time max ${st.tokCap[o.miner]} tok (cooldown, not counted as a miner fault)`);
+    } else recordFail(st, o.miner);
     log(`${tag} session not settled (${res.code || "no JSON"}: ${msg.slice(0, 200)})`);
     if (id) {
       const ch = await channel(id);
@@ -704,6 +730,7 @@ if (readOnly) {
   for (const x of rows) console.log(`${x.m}  ${String(x.ok).padStart(3)}  ${String(x.fail).padStart(4)}  ${x.r.toFixed(2)}  ${proven(x) ? "proven" : ""}${cooling(st, x.m) ? " cooling" : ""}`);
   const tot = rows.reduce((a, x) => ({ ok: a.ok + x.ok, fail: a.fail + x.fail }), { ok: 0, fail: 0 });
   console.log(`total ${tot.ok} settled / ${tot.fail} failed (${tot.ok + tot.fail ? Math.round(100 * tot.ok / (tot.ok + tot.fail)) : 0}%) · settles by model ${JSON.stringify(st.models || {})}`);
+  console.log(`tokens settled ${st.tokens || 0} · faucet rule ${st.faucetRule || "escrow (default)"} · escrow mode ${ESCROW_MODE}${Object.keys(st.tokCap || {}).length ? ` · reduced token caps ${JSON.stringify(st.tokCap)}` : ""}`);
   console.log(`spent by loop ${(st.spent || 0).toFixed(2)} · since last refill ${(st.spentSinceClaim || 0).toFixed(2)} · refills 24h ${(st.claims || []).filter((t) => t > Date.now() - 864e5).length} · refund queue ${st.pending.length}`);
   process.exit(0);
 }
@@ -724,6 +751,7 @@ if (scanFrom) {
 st.inflight = [];
 saveState(st);
 log(`start ${VERSION} — wallet ${ME}, faucet ${FAUCET}, via ${VIA}${VIA !== "force" ? ` (offers: ${INDEXER})` : ""}, tracker ${TRACKER_URL ? "on" : "off"}, refund batch ${REFUND_BATCH}, ${PARALLEL} parallel (≥${STAGGER_S}s apart, one per miner), models ${MODEL_RANK.join(" > ") || "any"}, escrow ≈${Math.round(ESCROW_FRAC * 100)}% of balance (floor ${ESCROW_MIN}/${FLOOR_MID}/${FLOOR_HIGH} by fee mode, cap ${ESCROW_MAX}), reserve ≥${RESERVE} per session, max fee ${MAX_FEE_MULT}x, session timeout ${SESSION_TIMEOUT}s, ${MAX_CLAIMS_24H} refills/24h`);
+log(`v9.1: max ${MAX_TOKENS} tokens/session (floor ${MIN_TOKENS}), ${PROMPTS.length} long prompts${process.env.LOOP_PROMPTS_FILE ? " (own file)" : ""}, /no_think ${NO_THINK ? "on" : "off"}, escrow mode ${ESCROW_MODE} (faucet rule seen: ${st.faucetRule || "escrow"})`);
 if (st.pending.length) log(`refund queue: ${st.pending.length} channel(s) — handled in the background`);
 
 if (FAUCET === "builtin") {
@@ -745,7 +773,15 @@ for (;;) {
     st.claims = (st.claims || []).filter((t) => t > Date.now() - 24 * 3600e3);
     if (st.lowSince != null && free >= st.lowSince + 1) {
       st.claims.push(Date.now());
-      notify(`Refill arrived: +${(free - st.lowSince).toFixed(2)} → ${free.toFixed(2)} FLOP (claim ${st.claims.length}/${MAX_CLAIMS_24H} in 24h). Resuming sessions.`);
+      // v9.1: does the refill still follow 2 x settled escrow? (only judged when that would be clearly above the 10 minimum)
+      const got = free - st.lowSince, expect = Math.floor(2 * PAID_SHARE * (st.spentSinceClaim || 0));
+      if (expect >= 16) {
+        const was = st.faucetRule || "escrow";
+        st.faucetRule = got >= 0.7 * expect ? "escrow" : (st.faucetFlatSeen = (st.faucetFlatSeen || 0) + 1) >= 2 ? "flat" : was;
+        if (got >= 0.7 * expect) st.faucetFlatSeen = 0;
+        log(`faucet rule check: refill ${got.toFixed(2)} vs 2x escrow ${expect} → ${st.faucetRule}${st.faucetRule !== was ? " (CHANGED)" : ""}; escrow mode ${ESCROW_MODE}${ESCROW_MODE === "auto" ? ` → ${escrowMinMode() ? "offer minimum" : "balance plan"}` : ""}`);
+      }
+      notify(`Refill arrived: +${got.toFixed(2)} → ${free.toFixed(2)} FLOP (claim ${st.claims.length}/${MAX_CLAIMS_24H} in 24h). Resuming sessions.`);
       st.lowSince = null; st.high = free; st.spentSinceClaim = 0; st.claimWaitLogged = 0; st.faucet = {};
       try { unlinkSync(CLAIM_NOW); } catch {}
     }
@@ -762,14 +798,15 @@ for (;;) {
       : mult > HIGH_FEE ? { name: "high", floor: FLOOR_HIGH, resFrac: 0.4 }
       : mult >= LOW_FEE ? { name: "mid", floor: FLOOR_MID, resFrac: 0.2 }
       : { name: "low", floor: ESCROW_MIN, resFrac: 0.15 };
-    const floor = Math.max(ESCROW_MIN, mode.floor);
+    const minMode = escrowMinMode();
+    const floor = minMode ? ESCROW_MIN : Math.max(ESCROW_MIN, mode.floor);
     // balance guard: keep a refund fee for every channel that may still need one (running, queued, the new one)
     const refundFee = await refundFeeEst();
     const keepEach = Math.max(RESERVE, REFUND_KEEP_X * refundFee);
     const reserveFor = () => keepEach;
     const held = keepEach * (running.size + st.pending.length);
     const avail = free - held;
-    const target0 = Math.min(ESCROW_MAX, Math.max(floor, Math.round(free * ESCROW_FRAC * 100) / 100));
+    const target0 = minMode ? floor : Math.min(ESCROW_MAX, Math.max(floor, Math.round(free * ESCROW_FRAC * 100) / 100));
     const openFee = openFeeEst(target0, mult, refundFee);
     const affordMax = Math.floor((avail - keepEach - openFee) * 100) / 100;
     const target = target0;
@@ -802,7 +839,7 @@ for (;;) {
       }
     }
     // daily session cap
-    if (st.day !== today()) { st.day = today(); st.count = 0; saveState(st); }
+    if (st.day !== today()) { st.day = today(); st.count = 0; st.tokensToday = 0; saveState(st); }
     if (st.count >= MAX_PER_DAY) { logEvery("daycap", 1800, `daily cap ${MAX_PER_DAY} sessions reached — waiting for the next UTC day`); await sleep(300); continue; }
     // offer for this plan (a miner not already in use by another slot)
     const plan = { escrow: Math.max(floor, Math.round(escrowPlan * 100) / 100), maxEscrow: affordMax, floor };

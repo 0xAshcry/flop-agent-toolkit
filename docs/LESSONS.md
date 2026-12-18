@@ -74,3 +74,7 @@ Setiap insiden di bawah benar-benar terjadi saat membangun toolkit ini di FLOP T
 **Yang dicek di CLI/SDK.** `flop session run` selalu 1 turn per channel, dan cooperative close membayar seluruh escrow ke miner. Multi-turn satu channel hanya ada lewat `LongSession` SDK (dipakai `flop launch … --pay wallet`). Faucet masih membayar refill 2 × escrow settle, jadi escrow besar tetap membiayai diri sendiri; escrow kecil tidak menambah voucher.
 **Hasil skema (v9.1).** Jawaban panjang (2048 token, prompt ~1500 kata), thinking tidak dimatikan, token dipotong otomatis per miner kalau jatahnya kurang, dan `ESCROW_MODE=auto` yang pindah ke escrow minimum begitu faucet berhenti mengikuti escrow.
 
+## 17. Jawaban 2048 token + thinking = timeout
+**Kejadian.** 17–18 Des, setelah v9.1: sesi ke m50 (19✓ sebelumnya) dan tiga miner lain mentok di 600 s tanpa jawaban; escrow tertahan dan fee refund terbakar. Analisis komunitas yang sama menunjukkan 50 juta Gn = 1 voucher, token input dihitung sama dengan output, dan sesi berkonteks besar sudah memakan sebagian besar Gn jaringan (fee naik ke 86×). Ada usulan batas 250K–500K Gn per sesi (issue #3326).
+**Hasil skema (v9.2).** Output kembali 1024 token dengan `/no_think`, Gn diambil dari konteks dokumen nyata (cepat bagi miner), total per sesi dijaga di bawah 250K Gn, dan miner yang timeout otomatis diberi batas token lebih kecil. Konteks yang bermakna (review dokumen), bukan teks pengisi, supaya tidak termasuk perilaku yang dikritik.
+

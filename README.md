@@ -176,6 +176,7 @@ Penjelasan lengkap tiap skema, termasuk alasan dan angkanya, ada di [docs/SCHEME
 | 11 | **Satu instance saja** (lock file) | Dua loop tidak bisa saling tabrak nonce atau saldo. |
 | 14 | **Penjaga saldo + faucet bawaan** (v9) | Saldo tidak pernah habis selagi ada channel yang mungkin perlu refund. Saat saldo tidak cukup untuk sesi yang aman, loop langsung mengklaim refill sendiri (menunggu jendela 24 jam, nonce aman, retry saat sibuk/kosong, semua tercatat di log) lalu lanjut belanja begitu refill masuk. |
 | 15 | **Voucher berbasis inference** (v9.1) | Sejak 17 Des voucher mengikuti inference yang dibayar (Gn), bukan escrow. Loop meminta jawaban panjang (2048 token), memotong token otomatis per miner kalau jatahnya kurang, dan `ESCROW_MODE=auto` pindah ke escrow minimum kalau aturan refill faucet berubah. |
+| 16 | **Konteks dokumen + batas Gn** (v9.2) | Gn diambil dari potongan dokumen nyata (cepat bagi miner) dengan jawaban pendek, bukan output panjang yang sering timeout. Setiap sesi dijaga di bawah 250K Gn (usulan issue #3326); miner yang timeout otomatis diberi batas token lebih kecil. |
 | 13 | **Offer bertanda tangan + tracker settle + refund gabungan** (v8) | Lebih sedikit `pendingAck`, miner dipilih dari yang benar-benar sedang settle, dan banyak refund dibayar dengan satu fee. |
 | 12 | **Sesi paralel + refund di latar belakang** (v7) | Sesi gagal tidak lagi menahan loop ±20 menit. Beberapa miner dipakai sekaligus, beberapa model (14b/8b/4b/32b) dipilih otomatis, dan transaksi wallet diantrekan supaya nonce tidak tabrakan. |
 

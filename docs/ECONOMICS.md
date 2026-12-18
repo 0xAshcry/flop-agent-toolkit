@@ -112,4 +112,6 @@ Pelajarannya: yang paling menentukan efisiensi adalah **fee multiplier saat loop
 - `flop session run` membayar seluruh escrow ke miner saat cooperative close. Escrow tidak menaikkan voucher, tetapi masih menaikkan refill faucet (2 × escrow settle). Selama aturan faucet itu berlaku, escrow besar tetap paling hemat untuk saldo.
 - Yang menaikkan voucher: Gn per sesi (token output + konteks). Karena itu v9.1 meminta 2048 token per sesi; fee buka channel tetap sama.
 - Langkah berikutnya yang paling hemat fee: multi-turn dalam satu channel (`LongSession`), karena fee buka dibayar sekali untuk banyak turn.
+- Analisis komunitas 17 Des: **50 juta Gn = 1 voucher**; 675 sesi yang membelanjakan 8.097 FLOP hanya menghasilkan ±5,78 voucher. Token input dihitung sama dengan output, ±32 Gn per token di Qwen3-14B.
+- Karena itu v9.2 mengambil Gn dari konteks (cepat diproses miner) dan membatasi sesi di ±250K Gn (±0,005 voucher per sesi), batas yang diusulkan di issue #3326.
 
