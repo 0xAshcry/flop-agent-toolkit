@@ -78,3 +78,8 @@ Setiap insiden di bawah benar-benar terjadi saat membangun toolkit ini di FLOP T
 **Kejadian.** 17–18 Des, setelah v9.1: sesi ke m50 (19✓ sebelumnya) dan tiga miner lain mentok di 600 s tanpa jawaban; escrow tertahan dan fee refund terbakar. Analisis komunitas yang sama menunjukkan 50 juta Gn = 1 voucher, token input dihitung sama dengan output, dan sesi berkonteks besar sudah memakan sebagian besar Gn jaringan (fee naik ke 86×). Ada usulan batas 250K–500K Gn per sesi (issue #3326).
 **Hasil skema (v9.2).** Output kembali 1024 token dengan `/no_think`, Gn diambil dari konteks dokumen nyata (cepat bagi miner), total per sesi dijaga di bawah 250K Gn, dan miner yang timeout otomatis diberi batas token lebih kecil. Konteks yang bermakna (review dokumen), bukan teks pengisi, supaya tidak termasuk perilaku yang dikritik.
 
+## 18. Multi-turn dalam satu channel
+**Kejadian.** Notifikasi bot komunitas menunjukkan +0,15 voucher per settle (≈7,5 juta Gn), sementara loop single-turn kita ±0,005. Resep yang dibagikan: Qwen3-14B, 4 turn dalam satu sesi panjang, 256 token per turn, prompt panjang.
+**Yang dicek.** CLI 0.12.3 `flop session run` masih 1 turn. `LongSession` di SDK (dipakai `flop launch … --pay wallet`) mendukung banyak turn, top-up, jurnal dan batas fee sendiri.
+**Hasil skema (v10).** Loop menjalankan `LongSession` lewat proses anak, dokumen ±60K karakter sebagai konteks, 4 turn × 256 token, jurnal per sesi, dan hasil yang diformat sama dengan CLI. Perhatikan: cooperative close membayar seluruh escrow, dan strategi konteks besar sedang dikritik (issue #3326), jadi `GN_CAP_SESSION` tetap ada.
+

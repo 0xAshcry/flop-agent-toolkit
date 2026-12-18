@@ -41,10 +41,11 @@
 // Notifications: macOS banner, plus DISCORD_WEBHOOK if set.
 import { createRequire } from "node:module";
 import { execSync, spawn } from "node:child_process";
-import { readFileSync, writeFileSync, appendFileSync, existsSync, unlinkSync } from "node:fs";
+import { readFileSync, writeFileSync, appendFileSync, existsSync, unlinkSync, readdirSync, statSync } from "node:fs";
+import { fileURLToPath } from "node:url";
 import { homedir } from "node:os";
 
-const VERSION = "v9.1";
+const VERSION = "v9.2";
 const HOME = homedir();
 const AGENT_DIR = process.env.FLOP_AGENT_DIR || `${HOME}/.flop-agent`;
 // ---------- settings ----------
@@ -66,7 +67,7 @@ const ESCROW_MIN = Number(E("ESCROW_MIN", "0.5"));      // absolute floor: >= 0.
 const ESCROW_MAX = Number(E("ESCROW_MAX", "6"));        // hard cap per session (preset data: 6 is cheaper per voucher than 2, and a failure costs less than 10)
 const RESERVE = Number(E("RESERVE", "0.8"));            // minimum kept free for open fee + a possible refund fee
 const STOP_PCT = Number(E("STOP_PCT", "0"));            // optional extra pause at or below this % of the last high (0 = off)
-const MAX_TOKENS = E("MAX_TOKENS", "2048");          // v9.1: vouchers now follow paid inference (Gn), so ask for long answers
+const MAX_TOKENS = E("MAX_TOKENS", "1024");          // v9.2: output is the slow part for a miner; 2048 + thinking timed out
 const MIN_TOKENS = Number(E("MIN_TOKENS", "256"));     // per-miner floor when a miner's calibrated allowance is too small
 // v9.1 escrow mode: auto = follow the faucet rule (refill = 2x settled escrow → keep the balance plan; refill stops
 // tracking escrow → use each miner's minimum offer) · plan = always the balance plan · min = always the offer minimum
@@ -102,7 +103,7 @@ const INDEXER = E("FLOP_INDEXER_URL", "https://mailbox.testnet.flop.network");  
 const TRACKER_URL = E("TRACKER_URL", "https://flop.trackingport.com/api/miners"); // public settle tracker ("" = off)
 const TRACK_MIN_RATE = Number(E("TRACK_MIN_RATE", "0.7"));   // tracker 24 h success rate that counts as "good"
 const TRACK_BAD_RATE = Number(E("TRACK_BAD_RATE", "0.4"));   // below this (with enough opens) an untested miner is skipped
-const NO_THINK = E("NO_THINK", "0") !== "0";   // v9.1: off by default — thinking tokens are paid inference too
+const NO_THINK = E("NO_THINK", "1") !== "0";   // v9.2: on again — long thinking pushed sessions past the timeout
 const FAUCET = E("FAUCET", "builtin");                       // builtin: this loop claims · bot: hand off to flop-faucet-loop.zsh
 const REFUND_KEEP_X = Number(E("REFUND_KEEP_X", "1.5"));     // keep this many refund fees per channel that may need one
 const FAUCET_BUSY_S = Number(E("FAUCET_BUSY_S", "180"));     // busy / not forwarded: retry after this + up to 60 s
@@ -122,23 +123,62 @@ const LOCK_FILE = `${AGENT_DIR}/loop.lock`;
 const LOG_FILE = `${HOME}/flop-loop.log`;
 const GATE = `${AGENT_DIR}/claim-gate`;      // tells the faucet bot: hold claims while this loop spends
 const CLAIM_NOW = `${AGENT_DIR}/claim-now`;  // tells the faucet bot: spend collected, claim the 2x refill now
-// v9.1: long-answer prompts — the voucher counts processed tokens, so each session asks for a long, detailed answer.
-// Own list: LOOP_PROMPTS_FILE (one prompt per line).
-const PROMPTS_DEFAULT = [
-  "Write a detailed technical guide (about 1500 words) on how a payment channel between an AI agent and a GPU miner works: opening, escrow, verified turns, cooperative close, timeouts and refunds. Use headings and examples.",
-  "Write a complete beginner-to-advanced tutorial (about 1500 words) on writing clear technical documentation, with numbered sections, before/after examples and a final checklist.",
-  "Explain in depth (about 1500 words) why verifiable AI inference matters: threats, attestation, receipts, settlement, trade-offs and three realistic use cases. Use headings.",
-  "Write a long, structured explainer (about 1500 words) on what a validator does in a proof-of-stake network: block production, finality, slashing, uptime, key management and monitoring.",
-  "Write a detailed business plan section (about 1500 words) on 10 practical uses of small language models for a small business, each with workflow, cost, risks and a step-by-step rollout.",
-  "Write a thorough comparison (about 1500 words) of Python, Go and Rust for building backend services: performance, safety, tooling, hiring, and when to pick each. End with a decision table in prose.",
-  "Write a detailed operations runbook (about 1500 words) for running a GPU inference server 24/7: monitoring, alerts, thermal limits, updates, backups, incident response and a weekly checklist.",
-  "Write a long educational article (about 1500 words) on how transformers generate text: tokens, embeddings, attention, KV cache, sampling, context length and why longer context costs more compute.",
+// v9.2: context tasks. Input tokens count as processed work (Gn) and are fast for the miner (prefill), so each
+// session sends a real document excerpt with a short review task instead of asking for a very long answer.
+// Context: LOOP_CONTEXT_DIR (.md/.txt/.js/.mjs/.py/.json files) or, by default, this script's own source.
+// The whole session is kept under GN_CAP_SESSION (default 250K Gn, the cap proposed in FLOP issue #3326).
+const CONTEXT_CHARS = Number(E("CONTEXT_CHARS", "16000"));      // ≈ 4K tokens of document per session; 0 = no context
+const GN_PER_TOKEN = Number(E("GN_PER_TOKEN", "32"));           // measured on Qwen3-14B: 1M Gn ≈ 31K tokens
+const GN_CAP_SESSION = Number(E("GN_CAP_SESSION", "250000"));    // 0 = no cap
+const TASKS_DEFAULT = [
+  "Review the document excerpt below. Give: (1) a 5-bullet summary, (2) the 3 most important risks, bugs or unclear parts, (3) 3 concrete improvements. Under 400 words.",
+  "Read the excerpt below and write a short technical brief for a new team member: what it does, key terms, and 3 questions they should ask. Under 400 words.",
+  "Audit the excerpt below for correctness and safety. List each issue with the line or section it refers to, why it matters, and a fix. At most 6 issues, under 400 words.",
+  "Explain the excerpt below to a non-technical reader in plain language, then list 3 practical takeaways. Under 350 words.",
+  "From the excerpt below, write a checklist of the steps or rules it describes (max 12 items), then note anything missing. Under 400 words.",
+  "Summarize the excerpt below as release notes: what changed or exists, why, and what a user must do. Under 350 words.",
 ];
-const PROMPTS = (() => {
+const TASKS = (() => {
   const f = process.env.LOOP_PROMPTS_FILE;
   if (f) try { const l = readFileSync(f, "utf8").split("\n").map((x) => x.trim()).filter(Boolean); if (l.length) return l; } catch {}
-  return PROMPTS_DEFAULT;
+  return TASKS_DEFAULT;
 })();
+const CONTEXT = (() => {
+  if (!(CONTEXT_CHARS > 0)) return { chunks: [], source: "off" };
+  const files = [];
+  const dir = process.env.LOOP_CONTEXT_DIR;
+  if (dir) try {
+    const walk = (d, depth) => { for (const n of readdirSync(d)) { if (n.startsWith(".") || n === "node_modules") continue;
+      const p = `${d}/${n}`; let t; try { t = statSync(p); } catch { continue; }
+      if (t.isDirectory()) { if (depth < 2) walk(p, depth + 1); } else if (/\.(md|txt|js|mjs|py|json)$/i.test(n) && t.size < 2e6) files.push(p); } };
+    walk(dir, 0);
+  } catch {}
+  if (!files.length) files.push(fileURLToPath(import.meta.url));
+  // never send key material, even if someone points LOOP_CONTEXT_DIR at the wrong folder
+  const SECRET = /(seed|mnemonic|private[_ ]?key|password|keystore|encoded"|BEGIN [A-Z ]*PRIVATE|\b0x[0-9a-f]{64}\b|FLOP_KEY_PASSWORD=)/i;
+  let maxChars = CONTEXT_CHARS;
+  if (GN_CAP_SESSION > 0) maxChars = Math.min(maxChars, Math.max(0, Math.floor((GN_CAP_SESSION / GN_PER_TOKEN - Number(MAX_TOKENS) - 200) * 4)));
+  const chunks = [];
+  for (const f of files) {
+    let text; try { text = readFileSync(f, "utf8"); } catch { continue; }
+    const lines = text.split("\n").filter((l) => !SECRET.test(l));
+    let cur = "";
+    for (const l of lines) {
+      if (cur.length + l.length + 1 > maxChars && cur.length > maxChars * 0.5) { chunks.push(`[${f.split("/").pop()}]\n${cur}`); cur = ""; }
+      cur += l.slice(0, maxChars) + "\n";
+    }
+    if (cur.trim().length > 400) chunks.push(`[${f.split("/").pop()}]\n${cur}`);
+  }
+  return { chunks, source: dir && files[0] !== fileURLToPath(import.meta.url) ? `${files.length} file(s) in ${dir}` : "this script", maxChars };
+})();
+let ctxAt = 0;
+function buildPrompt() {
+  const task = TASKS[prompts % TASKS.length];
+  if (!CONTEXT.chunks.length) return task;
+  const doc = CONTEXT.chunks[ctxAt++ % CONTEXT.chunks.length];
+  return `${task}\n\n--- DOCUMENT EXCERPT ---\n${doc}\n--- END ---`;
+}
+const estGn = (prompt, outTok) => Math.round((prompt.length / 4 + outTok) * GN_PER_TOKEN);
 
 if (!process.env.FLOP_KEY_PASSWORD) { console.error(`FLOP_KEY_PASSWORD not found (env or ${AGENT_DIR}/flop.env)`); process.exit(1); }
 const args = process.argv.slice(2);
@@ -560,7 +600,8 @@ function runSession(o, prompt, tag) {
     let out = "";
     p.stdout.on("data", (d) => { out += d; });
     p.stderr.on("data", (d) => { out += d; });
-    const kill = setTimeout(() => { log(`${tag} session CLI passed ${SESSION_TIMEOUT}s — stopping it (channel will be refunded)`); p.kill("SIGTERM"); },
+    let timedOut = false;
+    const kill = setTimeout(() => { timedOut = true; log(`${tag} session CLI passed ${SESSION_TIMEOUT}s — stopping it (channel will be refunded)`); p.kill("SIGTERM"); },
       SESSION_TIMEOUT * 1000);
     p.on("close", () => {
       clearTimeout(kill);
@@ -568,7 +609,7 @@ function runSession(o, prompt, tag) {
       // the CLI's --json result is the last block that starts with "{" at the beginning of a line
       const at = ("\n" + out).lastIndexOf("\n{");
       try { res = at >= 0 ? JSON.parse(out.slice(at).trim()) : {}; } catch {}
-      resolve({ res, raw: out });
+      resolve({ res, raw: out, timedOut });
     });
   });
 }
@@ -590,12 +631,12 @@ async function session(o, plan, reserve, startBlock) {
     let done;
     const freeBefore = running.size === 1 ? await freeBal() : null;   // only measurable when nothing else moves the balance
     const multAtOpen = await feeMultiplier();
-    await withTx(async () => { const base = PROMPTS[prompts++ % PROMPTS.length]; done = runSession(o, NO_THINK && /qwen/i.test(o.model) ? `${base} /no_think` : base, tag); await sleep(OPEN_HOLD_S); });
+    await withTx(async () => { const base = buildPrompt(); prompts++; o.promptChars = base.length; done = runSession(o, NO_THINK && /qwen/i.test(o.model) ? `${base} /no_think` : base, tag); await sleep(OPEN_HOLD_S); });
     if (freeBefore != null && running.size === 1 && multAtOpen) {
       const fee = freeBefore - (await freeBal()) - o.escrow;
       if (fee > 0.005 && fee < o.escrow) { st.openFee = { fee: Math.round(fee * 1e4) / 1e4, escrow: o.escrow, mult: multAtOpen }; saveState(st); }
     }
-    const { res, raw } = await done;
+    const { res, raw, timedOut } = await done;
     await ensureApi();
     const msg = (res.message || raw.slice(-300)).replace(/\s+/g, " ");
     if (viaNow !== "force" && /unknown option|invalid choice|unrecognized/i.test(raw) && /--via|--indexer|auto|offer/i.test(raw)) {
@@ -608,7 +649,7 @@ async function session(o, plan, reserve, startBlock) {
       const tok = Number(res.completion_tokens) || 0;
       st.tokens = (st.tokens || 0) + tok; st.tokensToday = (st.tokensToday || 0) + tok;
       saveState(st);
-      log(`${tag} SETTLED ✅ ${o.escrow} FLOP to ${o.miner.slice(0, 8)}… ${o.model}, ${tok || "?"} tokens (${res.finish_reason || "?"}) [${minerTag(st, o.miner)}] tx ${res.settle_tx} — spent ${st.spent.toFixed(2)}, tokens settled ${st.tokens}`);
+      log(`${tag} SETTLED ✅ ${o.escrow} FLOP to ${o.miner.slice(0, 8)}… ${o.model}, ${tok || "?"} out tokens (${res.finish_reason || "?"}), ~${Math.round(estGn("x".repeat(o.promptChars || 0), tok) / 1000)}K Gn est [${minerTag(st, o.miner)}] tx ${res.settle_tx} — spent ${st.spent.toFixed(2)}, tokens settled ${st.tokens}`);
       return;
     }
     const id = res.channel || (await findMyChannels(startBlock, o.miner))[0] || null;
@@ -624,7 +665,15 @@ async function session(o, plan, reserve, startBlock) {
       st.tokCap[o.miner] = Math.max(MIN_TOKENS, Math.floor(o.tokens / 2));
       stat(st, o.miner).lastFail = Date.now();   // short break (cooldown), but no failure on its record
       log(`${tag} ${o.miner.slice(0, 8)}… cannot settle ${o.tokens} tokens in one channel — next time max ${st.tokCap[o.miner]} tok (cooldown, not counted as a miner fault)`);
-    } else recordFail(st, o.miner);
+    } else {
+      recordFail(st, o.miner);
+      if (timedOut && o.tokens > MIN_TOKENS) {
+        // v9.2: too slow for this miner right now → ask it for fewer output tokens next time
+        st.tokCap = st.tokCap || {};
+        st.tokCap[o.miner] = Math.max(MIN_TOKENS, Math.floor(o.tokens / 2));
+        log(`${tag} ${o.miner.slice(0, 8)}… timed out at ${o.tokens} tok — next time max ${st.tokCap[o.miner]} tok`);
+      }
+    }
     log(`${tag} session not settled (${res.code || "no JSON"}: ${msg.slice(0, 200)})`);
     if (id) {
       const ch = await channel(id);
@@ -751,7 +800,7 @@ if (scanFrom) {
 st.inflight = [];
 saveState(st);
 log(`start ${VERSION} — wallet ${ME}, faucet ${FAUCET}, via ${VIA}${VIA !== "force" ? ` (offers: ${INDEXER})` : ""}, tracker ${TRACKER_URL ? "on" : "off"}, refund batch ${REFUND_BATCH}, ${PARALLEL} parallel (≥${STAGGER_S}s apart, one per miner), models ${MODEL_RANK.join(" > ") || "any"}, escrow ≈${Math.round(ESCROW_FRAC * 100)}% of balance (floor ${ESCROW_MIN}/${FLOOR_MID}/${FLOOR_HIGH} by fee mode, cap ${ESCROW_MAX}), reserve ≥${RESERVE} per session, max fee ${MAX_FEE_MULT}x, session timeout ${SESSION_TIMEOUT}s, ${MAX_CLAIMS_24H} refills/24h`);
-log(`v9.1: max ${MAX_TOKENS} tokens/session (floor ${MIN_TOKENS}), ${PROMPTS.length} long prompts${process.env.LOOP_PROMPTS_FILE ? " (own file)" : ""}, /no_think ${NO_THINK ? "on" : "off"}, escrow mode ${ESCROW_MODE} (faucet rule seen: ${st.faucetRule || "escrow"})`);
+log(`v9.2: ${TASKS.length} tasks${process.env.LOOP_PROMPTS_FILE ? " (own file)" : ""} + context ${CONTEXT.source} (${CONTEXT.chunks.length} excerpt(s), ≤${CONTEXT.maxChars || 0} chars), max ${MAX_TOKENS} output tokens (floor ${MIN_TOKENS}), Gn cap/session ${GN_CAP_SESSION || "off"}, /no_think ${NO_THINK ? "on" : "off"}, escrow mode ${ESCROW_MODE} (faucet rule seen: ${st.faucetRule || "escrow"})`);
 if (st.pending.length) log(`refund queue: ${st.pending.length} channel(s) — handled in the background`);
 
 if (FAUCET === "builtin") {

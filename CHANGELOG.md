@@ -1,5 +1,16 @@
 # Changelog
 
+## 1.5.0 — 2026-12-19 (loop v10)
+Long sessions: beberapa turn dalam **satu channel**, memakai `LongSession` dari SDK (`flop session run` selalu 1 turn).
+- `SESSION_TURNS` (repo: `1` = perilaku lama; disarankan `4`). Turn 2..N adalah pertanyaan lanjutan atas dokumen yang sama, jadi setiap turn memproses ulang seluruh percakapan: Gn tumbuh per turn, fee open dibayar sekali.
+- Jalan sebagai proses anak (`node flop-loop.mjs --long-worker`) yang mengimpor SDK dari instalasi CLI `flop`; hasilnya JSON berformat seperti `flop session run --json`, jadi penjadwal, refund dan statistik tetap sama.
+- Batas fee diteruskan langsung ke SDK (`maxFeeMultiplierRaw` dari `MAX_FEE_MULT`): mode long tidak butuh patch batas 50× SDK.
+- Bawaan mode long: `MAX_TOKENS=256` per turn, `CONTEXT_CHARS=60000`, `GN_CAP_SESSION=3000000` (dibagi per turn), jurnal per sesi di `<agent dir>/long-journal/`.
+- `MODEL_ONLY` (kosong = semua model): hanya model ini yang dipakai, misalnya `qwen/qwen3-14b`. Model yang tidak ada di katalog gateway membuat miner itu dijeda, tanpa dicatat gagal.
+- Log per turn (`turn 2/4: Gn …`), Gn nyata per sesi, perkiraan voucher (2e-8/Gn) dan debit nyata; `--stats` menampilkan total Gn dan perkiraan voucher.
+- Belum diuji di chain dari lingkungan build (tanpa akses RPC); diuji dengan SDK tiruan. Uji dulu dengan `PARALLEL=1`.
+
+
 ## 1.4.2 — 2026-12-18 (loop v9.2)
 v9.1 (jawaban 2048 token + thinking) membuat sesi mentok timeout 600 s. Sementara itu analisis komunitas menunjukkan token input dihitung sama dengan token output, dan ada usulan batas Gn per sesi (issue #3326).
 - Prompt sekarang = tugas pendek + potongan dokumen nyata (`CONTEXT_CHARS`, bawaan 16.000 karakter ≈ 4K token). Sumber: `LOOP_CONTEXT_DIR` (.md/.txt/.js/.mjs/.py/.json) atau, bawaan, kode loop ini sendiri. Baris yang mirip kunci/seed/password tidak pernah dikirim.

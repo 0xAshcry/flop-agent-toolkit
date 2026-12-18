@@ -41,11 +41,11 @@
 // Notifications: macOS banner, plus DISCORD_WEBHOOK if set.
 import { createRequire } from "node:module";
 import { execSync, spawn } from "node:child_process";
-import { readFileSync, writeFileSync, appendFileSync, existsSync, unlinkSync, readdirSync, statSync } from "node:fs";
-import { fileURLToPath } from "node:url";
+import { readFileSync, writeFileSync, appendFileSync, existsSync, unlinkSync, readdirSync, statSync, mkdirSync } from "node:fs";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { homedir } from "node:os";
 
-const VERSION = "v9.2";
+const VERSION = "v10";
 const HOME = homedir();
 const AGENT_DIR = process.env.FLOP_AGENT_DIR || `${HOME}/.flop-agent`;
 // ---------- settings ----------
@@ -67,7 +67,10 @@ const ESCROW_MIN = Number(E("ESCROW_MIN", "0.5"));      // absolute floor: >= 0.
 const ESCROW_MAX = Number(E("ESCROW_MAX", "6"));        // hard cap per session (preset data: 6 is cheaper per voucher than 2, and a failure costs less than 10)
 const RESERVE = Number(E("RESERVE", "0.8"));            // minimum kept free for open fee + a possible refund fee
 const STOP_PCT = Number(E("STOP_PCT", "0"));            // optional extra pause at or below this % of the last high (0 = off)
-const MAX_TOKENS = E("MAX_TOKENS", "1024");          // v9.2: output is the slow part for a miner; 2048 + thinking timed out
+// v10: long sessions — several turns in ONE channel (SDK LongSession): one open fee for all turns, and every turn
+// re-processes the growing conversation, so Gn (and the voucher) grows with each turn. 1 = classic single-turn CLI session.
+const TURNS = Math.max(1, Number(E("SESSION_TURNS", "1")));   // opt-in: SESSION_TURNS=4
+const MAX_TOKENS = E("MAX_TOKENS", TURNS > 1 ? "256" : "1024");   // per turn; v9.2: output is the slow part for a miner
 const MIN_TOKENS = Number(E("MIN_TOKENS", "256"));     // per-miner floor when a miner's calibrated allowance is too small
 // v9.1 escrow mode: auto = follow the faucet rule (refill = 2x settled escrow → keep the balance plan; refill stops
 // tracking escrow → use each miner's minimum offer) · plan = always the balance plan · min = always the offer minimum
@@ -95,6 +98,8 @@ const EARLY_CLAIM_BELOW = Number(E("EARLY_CLAIM_BELOW", "15")); // small balance
 // model ranking ("auto"): earlier = preferred. Offers for models not in the list are skipped (empty list = any model).
 const MODEL_RANK = E("MODEL_RANK", "qwen/qwen3-8b,qwen/qwen3-14b,qwen/qwen3-4b,qwen/qwen3-32b-fp8")
   .split(/[\s,]+/).map((s) => s.trim().toLowerCase()).filter(Boolean);
+// v10: only these models (empty = any). Long sessions are tuned for Qwen3-14B.
+const MODEL_ONLY = E("MODEL_ONLY", "").split(/[\s,]+/).map((s) => s.trim().toLowerCase()).filter(Boolean);
 const FEE_WAIT_S = Number(E("FEE_WAIT_S", "60"));       // how often to re-check the fee multiplier (own RPC, not the faucet)
 const REFUND_POLL_S = Number(E("REFUND_POLL_S", "30")); // how often the refunder looks at queued channels
 const REFUND_BATCH = Math.max(1, Number(E("REFUND_BATCH", "16")));   // refunds per utility.batchAll (shared fee)
@@ -127,9 +132,9 @@ const CLAIM_NOW = `${AGENT_DIR}/claim-now`;  // tells the faucet bot: spend coll
 // session sends a real document excerpt with a short review task instead of asking for a very long answer.
 // Context: LOOP_CONTEXT_DIR (.md/.txt/.js/.mjs/.py/.json files) or, by default, this script's own source.
 // The whole session is kept under GN_CAP_SESSION (default 250K Gn, the cap proposed in FLOP issue #3326).
-const CONTEXT_CHARS = Number(E("CONTEXT_CHARS", "16000"));      // ≈ 4K tokens of document per session; 0 = no context
+const CONTEXT_CHARS = Number(E("CONTEXT_CHARS", TURNS > 1 ? "60000" : "16000"));   // document per session (≈ chars/4 tokens); 0 = no context
 const GN_PER_TOKEN = Number(E("GN_PER_TOKEN", "32"));           // measured on Qwen3-14B: 1M Gn ≈ 31K tokens
-const GN_CAP_SESSION = Number(E("GN_CAP_SESSION", "250000"));    // 0 = no cap
+const GN_CAP_SESSION = Number(E("GN_CAP_SESSION", TURNS > 1 ? "3000000" : "250000"));   // estimated Gn per session (all turns); 0 = no cap
 const TASKS_DEFAULT = [
   "Review the document excerpt below. Give: (1) a 5-bullet summary, (2) the 3 most important risks, bugs or unclear parts, (3) 3 concrete improvements. Under 400 words.",
   "Read the excerpt below and write a short technical brief for a new team member: what it does, key terms, and 3 questions they should ask. Under 400 words.",
@@ -157,7 +162,7 @@ const CONTEXT = (() => {
   // never send key material, even if someone points LOOP_CONTEXT_DIR at the wrong folder
   const SECRET = /(seed|mnemonic|private[_ ]?key|password|keystore|encoded"|BEGIN [A-Z ]*PRIVATE|\b0x[0-9a-f]{64}\b|FLOP_KEY_PASSWORD=)/i;
   let maxChars = CONTEXT_CHARS;
-  if (GN_CAP_SESSION > 0) maxChars = Math.min(maxChars, Math.max(0, Math.floor((GN_CAP_SESSION / GN_PER_TOKEN - Number(MAX_TOKENS) - 200) * 4)));
+  if (GN_CAP_SESSION > 0) maxChars = Math.min(maxChars, Math.max(0, Math.floor((GN_CAP_SESSION / GN_PER_TOKEN / TURNS - Number(MAX_TOKENS) * (TURNS + 1) / 2 - 200) * 4)));
   const chunks = [];
   for (const f of files) {
     let text; try { text = readFileSync(f, "utf8"); } catch { continue; }
@@ -179,11 +184,20 @@ function buildPrompt() {
   return `${task}\n\n--- DOCUMENT EXCERPT ---\n${doc}\n--- END ---`;
 }
 const estGn = (prompt, outTok) => Math.round((prompt.length / 4 + outTok) * GN_PER_TOKEN);
+// follow-up questions for turns 2..N of a long session (they keep the whole document in context)
+const FOLLOWUPS = [
+  "Go deeper on the most important risk you listed: explain the exact failure scenario step by step and how to detect it early. Under 200 words.",
+  "Now propose a concrete fix or improvement for the second point, with a short code or config sketch if relevant. Under 200 words.",
+  "Summarize everything discussed so far as a prioritized action list (max 8 items) with effort estimates. Under 200 words.",
+  "Which part of the document would you test first, and how? Give 4 test cases. Under 200 words.",
+  "Rewrite the document's main idea as a short explanation for a new teammate. Under 200 words.",
+];
 
 if (!process.env.FLOP_KEY_PASSWORD) { console.error(`FLOP_KEY_PASSWORD not found (env or ${AGENT_DIR}/flop.env)`); process.exit(1); }
 const args = process.argv.slice(2);
 const recoverArg = args.includes("--recover") ? args[args.indexOf("--recover") + 1] : null;
-const readOnly = args.includes("--stats");
+const LONG_WORKER = args[0] === "--long-worker";
+const readOnly = args.includes("--stats") || LONG_WORKER;
 
 // ---------- helpers ----------
 const sleep = (s) => new Promise((r) => setTimeout(r, s * 1000));
@@ -236,6 +250,75 @@ await cryptoWaitReady();
 const pair = new Keyring({ type: "sr25519", ss58Format: 42 }).addFromJson(JSON.parse(readFileSync(KEYSTORE, "utf8")));
 pair.decodePkcs8(process.env.FLOP_KEY_PASSWORD);
 const ME = pair.address;
+
+// ---------- v10 long-session worker (child process: `node flop-loop.mjs --long-worker`, job in env LONG_JOB) ----------
+// Opens one channel with the SDK's LongSession, runs the turns, closes it, and prints one JSON line shaped like
+// `flop session run --json` so the scheduler handles it the same way.
+if (LONG_WORKER) {
+  const job = JSON.parse(process.env.LONG_JOB || "{}");
+  const out = (o) => { console.log(JSON.stringify(o, (k, v) => (typeof v === "bigint" ? v.toString() : v))); };
+  const sdkPath = [`${root}/@flop-labs/cli/node_modules/@flop-labs/sdk/dist/index.js`, `${root}/@flop-labs/sdk/dist/index.js`].find(existsSync);
+  if (!sdkPath) { out({ ok: false, code: "NO_SDK", message: `@flop-labs/sdk not found under ${root}` }); process.exit(0); }
+  const sdk = await import(pathToFileURL(sdkPath).href);
+  const cc = sdk.computeChannel;
+  const ATOMS = 10n ** 18n;
+  const toAtoms = (f) => BigInt(Math.round(Number(f) * 1e6)) * 10n ** 12n;
+  let client, session, journal, result = { ok: false };
+  const gnTotal = { v: 0n }; let compl = 0n, finish = "", turnsDone = 0;
+  try {
+    client = await sdk.FlopClient.createWithKeypair(job.rpc, pair, { expectedGenesisHash: TESTNET_GENESIS });
+    const capi = client.api;
+    const submitter = new cc.FlopChainSubmitter(capi, client.signer, true);
+    const gateway = (sdk.getFlopNetworkProfile?.("testnet")?.gateway) || "https://gateway.testnet.flop.network";
+    const catalog = await cc.fetchCatalog(gateway, fetch);
+    const want = String(job.model).toLowerCase(), tail = want.split("/").pop();
+    const entry = catalog.find((m) => m.id.toLowerCase() === want) || catalog.find((m) => m.id.toLowerCase().split("/").pop() === tail);
+    if (!entry) throw Object.assign(new Error(`model ${job.model} is not in the gateway catalog`), { code: "NO_MODEL" });
+    const model = cc.directModelFromCatalog(entry, job.miner);
+    const PREC = ["FP32", "FP16", "BF16", "INT8", "INT4", "Mixed"];
+    const fin = await capi.rpc.chain.getFinalizedHead();
+    const rawRoot = await (await capi.at(fin)).query.modelRegistry.measuredRoots(model.identity.modelHash, PREC[model.identity.precision]);
+    if (!rawRoot?.isSome) throw Object.assign(new Error(`model ${job.model} has no measured root`), { code: "NO_ROOT" });
+    const identity = { ...model.identity, measuredRoot: rawRoot.unwrap().toU8a(true) };
+    mkdirSync(job.journalDir, { recursive: true, mode: 0o700 });
+    journal = new cc.FileSpendJournal(job.journalDir, capi.genesisHash.toHex().toLowerCase(), submitter.payer);
+    const worst = (env) => cc.worstCaseTurnGn(model.price, model.contextLength, env);
+    const escrow = toAtoms(job.escrow);
+    session = await cc.LongSession.open({
+      api: capi, submitter, journal, miner: job.miner, endpoint: job.endpoint, modelIdentity: identity,
+      windowSeconds: job.windowSeconds, minOfferWindowSeconds: job.minOfferWindowSeconds, maxLockSeconds: job.maxLockSeconds,
+      maxChannelPlanck: escrow, topUpPlanck: "required", budgetPlanck: escrow,
+      maxFeeMultiplierRaw: BigInt(Math.round(job.maxFeeMult * 1e6)) * 10n ** 12n,
+      maxTurns: Math.max(job.turns, 8), worstCaseTurnGn: worst, turnTimeoutSeconds: 600,
+      ...(job.indexer ? { indexerUrl: job.indexer } : {}), walletEvidence: true,
+    });
+    const messages = [{ role: "user", content: job.prompt }];
+    for (let i = 0; i < job.turns; i++) {
+      const env = { version: cc.CHAT_TURN_VERSION, model: entry.id, messages: messages.slice(), max_tokens: job.maxTokens, temperature: 0.7 };
+      const r = await session.turn(env, { requestId: `${job.runId}-t${i}` });
+      const text = cc.renderDirectChat(r.receipt, env).content || "";
+      gnTotal.v += BigInt(r.receipt.gN ?? 0n);
+      compl += BigInt(r.receipt.completionTokens ?? 0n);
+      finish = r.receipt.finishReason || finish;
+      turnsDone++;
+      result.channel = r.channelId;
+      console.error(`turn ${i + 1}/${job.turns}: Gn ${r.receipt.gN}, ${r.receipt.completionTokens ?? "?"} tokens`);
+      if (i + 1 < job.turns) messages.push({ role: "assistant", content: text }, { role: "user", content: job.followups[i % job.followups.length] });
+    }
+    const rep = await session.close(); session = null;
+    const ch = (rep.channels || []).filter((c) => c.channel === result.channel)[0] || (rep.channels || []).slice(-1)[0];
+    result = { ok: ch?.state === "closed", cooperative: ch?.state === "closed", settle_tx: ch?.state === "closed" ? `long-close (${turnsDone} turns)` : undefined,
+      channel: ch?.channel || result.channel, state: ch?.state, debited: rep.debited, unresolved: rep.unresolved?.length || 0,
+      turns: turnsDone, gn: gnTotal.v, completion_tokens: compl, finish_reason: finish,
+      ...(ch?.state === "closed" ? {} : { code: "LONG_NOT_CLOSED", message: `channel ${ch?.state || "unknown"} after ${turnsDone} turn(s)${ch?.note ? `: ${ch.note}` : ""}` }) };
+  } catch (e) {
+    result = { ...result, ok: false, code: e.code || e.name || "LONG_FAILED", message: String(e.message || e), turns: turnsDone, gn: gnTotal.v };
+    if (session) { try { const rep = await session.close(); result.state = (rep.channels || []).slice(-1)[0]?.state; } catch (e2) { result.closeError = String(e2.message || e2); } }
+  }
+  out(result);
+  try { await client?.disconnect(); } catch {}
+  process.exit(0);
+}
 
 let api;
 let connecting = null;
@@ -566,6 +649,7 @@ async function pickOffer(st, plan, busy) {
     // preferred but not in the feed right now: readiness unknown, so it goes after the ready ones
     cands.push({ miner: p.miner, endpoint: p.endpoint, model: p.model, escrow: escrowFor(p.miner, 0), x: stat(st, p.miner), free: 0, inFeed: false, t: track.get(p.miner) });
   }
+  if (MODEL_ONLY.length) for (let i = cands.length - 1; i >= 0; i--) if (!MODEL_ONLY.includes(String(cands[i].model).toLowerCase())) cands.splice(i, 1);
   const rank = (c) => { const i = PREFER.findIndex((p) => p.miner === c.miner); return i < 0 ? 999 : i; };
   cands.sort((a, b) =>
     proven(b.x) - proven(a.x)                                     // proven miners first …
@@ -590,6 +674,29 @@ async function pickOffer(st, plan, busy) {
 let viaNow = VIA;   // falls back to "force" if this CLI does not know --via auto/offer or --indexer
 function runSession(o, prompt, tag) {
   return new Promise((resolve) => {
+    if (TURNS > 1) {
+      // v10: long session in a child process (keeps the SDK's state and our scheduler apart)
+      const runId = `${Date.now()}-${o.miner.slice(0, 8)}`;
+      const job = { rpc: RPC, miner: o.miner, endpoint: o.endpoint, model: o.model, escrow: o.escrow, prompt, turns: TURNS,
+        maxTokens: Number(o.tokens || MAX_TOKENS), maxFeeMult: MAX_FEE_MULT, indexer: INDEXER || undefined,
+        windowSeconds: 3600, minOfferWindowSeconds: Number(MAX_DURATION) > 600 ? Number(MAX_DURATION) : 1200, maxLockSeconds: 4 * 3600,
+        journalDir: `${AGENT_DIR}/long-journal/${runId}`, runId, followups: FOLLOWUPS.map((f) => (NO_THINK && /qwen/i.test(o.model) ? `${f} /no_think` : f)) };
+      const p = spawn(process.execPath, [fileURLToPath(import.meta.url), "--long-worker"], { env: { ...process.env, LONG_JOB: JSON.stringify(job) } });
+      let out = "";
+      p.stdout.on("data", (d) => { out += d; });
+      p.stderr.on("data", (d) => { const t = String(d); if (/^turn \d/m.test(t)) log(`${tag} ${t.trim().split("\n").filter((l) => /^turn \d/.test(l)).join(" · ")}`); else out += t; });
+      let timedOut = false;
+      const limit = (SESSION_TIMEOUT + TURNS * 180) * 1000;
+      const kill = setTimeout(() => { timedOut = true; log(`${tag} long session passed ${limit / 1000}s — stopping it (channel will be refunded)`); p.kill("SIGTERM"); }, limit);
+      p.on("close", () => {
+        clearTimeout(kill);
+        let res = {};
+        const at = ("\n" + out).lastIndexOf("\n{");
+        try { res = at >= 0 ? JSON.parse(out.slice(at).trim().split("\n")[0]) : {}; } catch {}
+        resolve({ res, raw: out, timedOut });
+      });
+      return;
+    }
     const flop = execSync("command -v flop", { shell: "/bin/zsh" }).toString().trim();
     const a = ["--network", "testnet", "--rpc", RPC, "--rpc-timeout", "60000", "session", "run",
       "--keystore", KEYSTORE, "--password-env", "FLOP_KEY_PASSWORD",
@@ -615,7 +722,7 @@ function runSession(o, prompt, tag) {
 }
 let seq = 0;
 let prompts = 0;
-const NOT_MINERS_FAULT = /fee multiplier|priority is too low|outdated|stale|nonce|1010|1014|invalid transaction|unknown option|invalid choice/i;
+const NOT_MINERS_FAULT = /NO_MODEL|NO_ROOT|NO_SDK|not in the gateway catalog|no measured root|FeeMultiplier|budget|fee multiplier|priority is too low|outdated|stale|nonce|1010|1014|invalid transaction|unknown option|invalid choice/i;
 async function session(o, plan, reserve, startBlock) {
   const sid = ++seq;
   const tag = `[s${sid}]`;
@@ -648,14 +755,19 @@ async function session(o, plan, reserve, startBlock) {
       st.models[o.model] = (st.models[o.model] || 0) + 1;
       const tok = Number(res.completion_tokens) || 0;
       st.tokens = (st.tokens || 0) + tok; st.tokensToday = (st.tokensToday || 0) + tok;
+      const gnReal = Number(res.gn || 0);
+      if (gnReal) { st.gn = (st.gn || 0) + gnReal; st.vouchersEst = Math.round(((st.vouchersEst || 0) + gnReal * 2e-8) * 1e6) / 1e6; }
       saveState(st);
+      if (gnReal) log(`${tag} ${res.turns} turns in one channel: Gn ${gnReal.toLocaleString("en")} → ≈ ${(gnReal * 2e-8).toFixed(4)} voucher at 2e-8/Gn (total ≈ ${st.vouchersEst}), debited ${res.debited ? (Number(BigInt(res.debited) / 10n ** 12n) / 1e6).toFixed(4) : "?"} FLOP`);
       log(`${tag} SETTLED ✅ ${o.escrow} FLOP to ${o.miner.slice(0, 8)}… ${o.model}, ${tok || "?"} out tokens (${res.finish_reason || "?"}), ~${Math.round(estGn("x".repeat(o.promptChars || 0), tok) / 1000)}K Gn est [${minerTag(st, o.miner)}] tx ${res.settle_tx} — spent ${st.spent.toFixed(2)}, tokens settled ${st.tokens}`);
       return;
     }
     const id = res.channel || (await findMyChannels(startBlock, o.miner))[0] || null;
     if (!id && NOT_MINERS_FAULT.test(msg)) {
       // not the miner's fault and nothing was opened: do not count it or skip that miner
-      st.count--; saveState(st);
+      st.count--;
+      if (/not in the gateway catalog|no measured root/i.test(msg)) stat(st, o.miner).lastFail = Date.now();   // pause this miner a while, no fault recorded
+      saveState(st);
       log(`${tag} nothing opened (${msg.slice(0, 140)}) — not counted`);
       return;
     }
@@ -779,7 +891,7 @@ if (readOnly) {
   for (const x of rows) console.log(`${x.m}  ${String(x.ok).padStart(3)}  ${String(x.fail).padStart(4)}  ${x.r.toFixed(2)}  ${proven(x) ? "proven" : ""}${cooling(st, x.m) ? " cooling" : ""}`);
   const tot = rows.reduce((a, x) => ({ ok: a.ok + x.ok, fail: a.fail + x.fail }), { ok: 0, fail: 0 });
   console.log(`total ${tot.ok} settled / ${tot.fail} failed (${tot.ok + tot.fail ? Math.round(100 * tot.ok / (tot.ok + tot.fail)) : 0}%) · settles by model ${JSON.stringify(st.models || {})}`);
-  console.log(`tokens settled ${st.tokens || 0} · faucet rule ${st.faucetRule || "escrow (default)"} · escrow mode ${ESCROW_MODE}${Object.keys(st.tokCap || {}).length ? ` · reduced token caps ${JSON.stringify(st.tokCap)}` : ""}`);
+  console.log(`Gn settled ${(st.gn || 0).toLocaleString("en")} (≈ ${st.vouchersEst || 0} vouchers at 2e-8/Gn) · tokens settled ${st.tokens || 0} · faucet rule ${st.faucetRule || "escrow (default)"} · escrow mode ${ESCROW_MODE}${Object.keys(st.tokCap || {}).length ? ` · reduced token caps ${JSON.stringify(st.tokCap)}` : ""}`);
   console.log(`spent by loop ${(st.spent || 0).toFixed(2)} · since last refill ${(st.spentSinceClaim || 0).toFixed(2)} · refills 24h ${(st.claims || []).filter((t) => t > Date.now() - 864e5).length} · refund queue ${st.pending.length}`);
   process.exit(0);
 }
@@ -799,8 +911,8 @@ if (scanFrom) {
 }
 st.inflight = [];
 saveState(st);
-log(`start ${VERSION} — wallet ${ME}, faucet ${FAUCET}, via ${VIA}${VIA !== "force" ? ` (offers: ${INDEXER})` : ""}, tracker ${TRACKER_URL ? "on" : "off"}, refund batch ${REFUND_BATCH}, ${PARALLEL} parallel (≥${STAGGER_S}s apart, one per miner), models ${MODEL_RANK.join(" > ") || "any"}, escrow ≈${Math.round(ESCROW_FRAC * 100)}% of balance (floor ${ESCROW_MIN}/${FLOOR_MID}/${FLOOR_HIGH} by fee mode, cap ${ESCROW_MAX}), reserve ≥${RESERVE} per session, max fee ${MAX_FEE_MULT}x, session timeout ${SESSION_TIMEOUT}s, ${MAX_CLAIMS_24H} refills/24h`);
-log(`v9.2: ${TASKS.length} tasks${process.env.LOOP_PROMPTS_FILE ? " (own file)" : ""} + context ${CONTEXT.source} (${CONTEXT.chunks.length} excerpt(s), ≤${CONTEXT.maxChars || 0} chars), max ${MAX_TOKENS} output tokens (floor ${MIN_TOKENS}), Gn cap/session ${GN_CAP_SESSION || "off"}, /no_think ${NO_THINK ? "on" : "off"}, escrow mode ${ESCROW_MODE} (faucet rule seen: ${st.faucetRule || "escrow"})`);
+log(`start ${VERSION} — wallet ${ME}, faucet ${FAUCET}, via ${VIA}${VIA !== "force" ? ` (offers: ${INDEXER})` : ""}, tracker ${TRACKER_URL ? "on" : "off"}, refund batch ${REFUND_BATCH}, ${PARALLEL} parallel (≥${STAGGER_S}s apart, one per miner), models ${MODEL_ONLY.length ? `only ${MODEL_ONLY.join(", ")}` : MODEL_RANK.join(" > ") || "any"}, escrow ≈${Math.round(ESCROW_FRAC * 100)}% of balance (floor ${ESCROW_MIN}/${FLOOR_MID}/${FLOOR_HIGH} by fee mode, cap ${ESCROW_MAX}), reserve ≥${RESERVE} per session, max fee ${MAX_FEE_MULT}x, session timeout ${SESSION_TIMEOUT}s, ${MAX_CLAIMS_24H} refills/24h`);
+log(`v10: ${TURNS > 1 ? `${TURNS}-turn long sessions (one channel each)` : "single-turn sessions"}, ${TASKS.length} tasks${process.env.LOOP_PROMPTS_FILE ? " (own file)" : ""} + context ${CONTEXT.source} (${CONTEXT.chunks.length} excerpt(s), ≤${CONTEXT.maxChars || 0} chars), max ${MAX_TOKENS} output tokens (floor ${MIN_TOKENS}), Gn cap/session ${GN_CAP_SESSION || "off"}, /no_think ${NO_THINK ? "on" : "off"}, escrow mode ${ESCROW_MODE} (faucet rule seen: ${st.faucetRule || "escrow"})`);
 if (st.pending.length) log(`refund queue: ${st.pending.length} channel(s) — handled in the background`);
 
 if (FAUCET === "builtin") {

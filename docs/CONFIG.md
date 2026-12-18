@@ -85,7 +85,9 @@ Fee buka channel diukur dari sesi sebelumnya (saldo turun dikurangi escrow) dan 
 | `PROVEN_MIN_OK` | `2` | Jumlah settle minimal supaya miner dianggap terbukti … |
 | `PROVEN_MIN_RATE` | `0.6` | … dengan tingkat sukses minimal ini, dihitung `(ok+1)/(ok+gagal+2)` |
 | `PROBE_ESCROW` | `0` | Escrow untuk miner belum terbukti. `0` = lantai mode fee (0,5 / 1,5 / 3,3). |
-| `MAX_TOKENS` | `1024` | Token jawaban per sesi. Output adalah bagian paling lambat bagi miner; 2048 + thinking sering timeout (v9.1). |
+| `SESSION_TURNS` | `1` | v10: jumlah turn per channel. `>1` memakai `LongSession` SDK (satu fee open untuk semua turn, Gn tumbuh per turn). Disarankan `4`. |
+| `MODEL_ONLY` | *(kosong)* | Hanya model ini, dipisah koma (contoh `qwen/qwen3-14b`). Kosong = semua. |
+| `MAX_TOKENS` | `1024` (`256` bila `SESSION_TURNS>1`) | Token jawaban per sesi. Output adalah bagian paling lambat bagi miner; 2048 + thinking sering timeout (v9.1). |
 | `CONTEXT_CHARS` | `16000` | Panjang potongan dokumen per sesi (≈ 4K token). Token input ikut dihitung sebagai Gn dan cepat diproses miner. `0` = tanpa konteks. |
 | `LOOP_CONTEXT_DIR` | *(kosong)* | Folder dokumen untuk konteks (.md/.txt/.js/.mjs/.py/.json, maks 2 tingkat). Kosong = kode loop ini sendiri. Baris mirip kunci/password selalu dibuang. |
 | `GN_CAP_SESSION` | `250000` | Batas perkiraan Gn per sesi (usulan issue #3326). Konteks dipotong supaya muat. `0` = tanpa batas. |

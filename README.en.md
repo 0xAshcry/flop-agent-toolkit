@@ -23,6 +23,8 @@ The detailed documentation is in Indonesian in [`docs/`](docs/), with diagrams i
 | `bin/flop-voucher.mjs` · `flop-channel.mjs` · `flop-findchan.mjs` | Read-only: balance and vouchers, one channel, find a channel ID by block |
 | `bin/flop-timeout.mjs` · `flop-send.mjs` | Manual refund of an expired channel and transfers between your wallets (both ask `y` first) |
 
+**v10 (19 Dec): `SESSION_TURNS=4` runs several turns in one channel through the SDK's `LongSession` (one open fee, Gn grows per turn, fee ceiling passed straight to the SDK). Opt-in; `MODEL_ONLY` limits models.**
+
 **v9.2 (18 Dec): prompts are a short review task plus a real document excerpt (~4K tokens, input counts as Gn and is fast for miners), answers capped at 1024 tokens with `/no_think`, each session kept under ~250K Gn (cap proposed in issue #3326), and timed-out miners get a smaller token cap.**
 
 **v9.1 (18 Dec): vouchers now follow paid inference (Gn), not escrow — the loop asks for long answers (2048 tokens), halves the token cap per miner when its calibrated allowance is too small, and `ESCROW_MODE=auto` switches to each miner's minimum escrow if the faucet refill stops tracking 2 × settled escrow.**
