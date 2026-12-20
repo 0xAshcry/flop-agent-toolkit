@@ -106,7 +106,7 @@ Detail lengkap ada di [docs/SETUP.md](docs/SETUP.md).
 
 ```bash
 # 1. Node.js 22+ dan CLI resmi FLOP
-npm install -g @flop-labs/cli@latest
+npm install -g @flop-labs/cli@0.12.2
 
 # 2. Clone toolkit
 git clone https://github.com/0xAshcry/flop-agent-toolkit.git
@@ -179,6 +179,7 @@ Penjelasan lengkap tiap skema, termasuk alasan dan angkanya, ada di [docs/SCHEME
 | 16 | **Konteks dokumen + batas Gn** (v9.2) | Gn diambil dari potongan dokumen nyata (cepat bagi miner) dengan jawaban pendek, bukan output panjang yang sering timeout. Setiap sesi dijaga di bawah 250K Gn (usulan issue #3326); miner yang timeout otomatis diberi batas token lebih kecil. |
 | 17 | **Long session multi-turn** (v10) | `SESSION_TURNS=4`: beberapa turn dalam satu channel lewat `LongSession` SDK. Fee open sekali, Gn tumbuh tiap turn, batas fee langsung ke SDK (tanpa patch 50×). Opsional `MODEL_ONLY=qwen/qwen3-14b`. |
 | 18 | **Resep 4-turn terbukti** (v10.1) | Prompt penuh ±30–40K token yang sama tiap turn (Gn kuadratik), escrow 0,5, gate kapasitas on-chain, retry turn, rumus Gn yang benar. Satu wallet. |
+| 19 | **Aturan faucet terbaru + drain** (v10.2) | `--via offer` bawaan, syarat refill 0,425 FLOP ke miner independen, batas 100 FLOP/24 jam, `agent_daily_cap`/`transfer_failed`, jawaban 32 token di long session, `touch ~/.flop-agent/loop.drain` untuk berhenti rapi. |
 | 13 | **Offer bertanda tangan + tracker settle + refund gabungan** (v8) | Lebih sedikit `pendingAck`, miner dipilih dari yang benar-benar sedang settle, dan banyak refund dibayar dengan satu fee. |
 | 12 | **Sesi paralel + refund di latar belakang** (v7) | Sesi gagal tidak lagi menahan loop ±20 menit. Beberapa miner dipakai sekaligus, beberapa model (14b/8b/4b/32b) dipilih otomatis, dan transaksi wallet diantrekan supaya nonce tidak tabrakan. |
 

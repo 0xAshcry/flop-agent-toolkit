@@ -55,6 +55,10 @@ Batas 50× dari CLI resmi ada di SDK (`DEFAULT_SDK_MAX_FEE_MULTIPLIER_RAW`). Men
 | Variabel | Bawaan | Arti |
 |---|---|---|
 | `MAX_CLAIMS_24H` | `3` | Jatah refill per 24 jam (batas faucet per IP) |
+| `REFILL_MIN_PAID` | `0.425` | v10.2: refill baru diminta kalau grant terakhir sudah membayar miner independen sebanyak ini (FLOP) |
+| `MINER_SHARE` | `0.85` | Bagian escrow yang diterima miner (untuk menghitung syarat di atas) |
+| `FAUCET_CAP_24H` | `100` | v10.2: batas FLOP dari faucet per wallet per 24 jam bergulir |
+| `TESTED_CLI` | `0.12.2` | Versi `flop` CLI yang diuji; loop memberi peringatan kalau berbeda |
 | `EARLY_CLAIM_BELOW` | `15` | Klaim bonus hanya kalau saldo di bawah ini |
 | `PAID_SHARE` | `1` | Porsi escrow yang dihitung faucet sebagai spend. Pengamatan: refill = `floor(2 × escrow)`. |
 | `STOP_PCT` | `0` | Opsional: pause juga saat saldo ≤ X% dari saldo tertinggi (0 = mati) |
@@ -92,12 +96,12 @@ Fee buka channel diukur dari sesi sebelumnya (saldo turun dikurangi escrow) dan 
 | `LONG_TIMEOUT` | `2400` | Batas total satu long session (termasuk menunggu allowance sebelum close) |
 | `LONG_CAP_WAIT_S` | `120` | Lama menunggu kapasitas miner kosong sebelum dilewati |
 | `MODEL_ONLY` | *(kosong)* | Hanya model ini, dipisah koma (contoh `qwen/qwen3-14b`). Kosong = semua. |
-| `MAX_TOKENS` | `1024` (`256` bila `SESSION_TURNS>1`) | Token jawaban per sesi. Output adalah bagian paling lambat bagi miner; 2048 + thinking sering timeout (v9.1). |
+| `MAX_TOKENS` | `1024` (`32` bila `SESSION_TURNS>1`, v10.2) | Token jawaban per sesi. Output adalah bagian paling lambat bagi miner; 2048 + thinking sering timeout (v9.1). |
 | `CONTEXT_CHARS` | `16000` | Panjang potongan dokumen per sesi (≈ 4K token). Token input ikut dihitung sebagai Gn dan cepat diproses miner. `0` = tanpa konteks. |
 | `LOOP_CONTEXT_DIR` | *(kosong)* | Folder dokumen untuk konteks (.md/.txt/.js/.mjs/.py/.json, maks 2 tingkat). Kosong = kode loop ini sendiri. Baris mirip kunci/password selalu dibuang. |
 | `GN_CAP_SESSION` | `250000` | Batas perkiraan Gn per sesi (usulan issue #3326). Konteks dipotong supaya muat. `0` = tanpa batas. |
 | `GN_PER_TOKEN` | `32` | Perkiraan Gn per token (Qwen3-14B: 1M Gn ≈ 31K token) |
-| `MIN_TOKENS` | `256` | Batas bawah saat token sebuah miner dipotong karena jatah terkalibrasinya kurang |
+| `MIN_TOKENS` | `256` (`16` bila `SESSION_TURNS>1`; tidak pernah di atas `MAX_TOKENS`) | Batas bawah saat token sebuah miner dipotong karena jatah terkalibrasinya kurang |
 | `LOOP_PROMPTS_FILE` | *(kosong)* | File berisi tugas sendiri, satu per baris (konteks dokumen ditempel di bawahnya). Kosong = 6 tugas bawaan. |
 | `ESCROW_MODE` | `auto` | `auto`: rencana saldo selama refill faucet ≈ 2 × escrow settle, pindah ke minimum offer kalau aturan faucet berubah. `plan`: selalu rencana saldo. `min`: selalu minimum offer miner. |
 | `MAX_DURATION` | `300` | Umur channel (detik ≈ blok). Pendek = refund cepat kalau gagal. |
@@ -118,7 +122,7 @@ Fee buka channel diukur dari sesi sebelumnya (saldo turun dikurangi escrow) dan 
 
 | Variabel | Bawaan | Arti |
 |---|---|---|
-| `SESSION_VIA` | `auto` | `auto`: pakai offer yang ditandatangani miner kalau ada yang cocok, kalau tidak jatuh ke `force`. `offer`: hanya offer bertanda tangan. `force`: perilaku lama (miner harus `ack` dulu). |
+| `SESSION_VIA` | `offer` | `offer` (bawaan v10.2): hanya offer bertanda tangan; kalau tidak ada yang cocok, tidak ada channel yang dibuka. `auto`: offer kalau cocok, kalau tidak jatuh ke `force` (lebih mahal, perlu pemulihan). `force`: perilaku lama (miner harus `ack` dulu). |
 | `FLOP_INDEXER_URL` | `https://mailbox.testnet.flop.network` | Indexer offer resmi untuk `--via auto/offer` |
 | `TRACKER_URL` | `https://flop.trackingport.com/api/miners` | Statistik settle publik per miner. Kosongkan untuk mematikan. |
 | `TRACK_MIN_RATE` | `0.7` | Tingkat sukses 24 jam di tracker yang dianggap "bagus" |

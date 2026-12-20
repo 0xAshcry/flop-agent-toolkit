@@ -40,6 +40,21 @@
 
 ## Masalah umum
 
+### Sesi gagal / CLI berhenti dengan `SESSION_FAILED`
+Simpan channel ID dari log, jangan membeli sesi baru dulu, lalu cek status channel:
+```bash
+flop --network testnet channel list --agent <alamat-agent> --include-closed --json
+```
+Channel yang masih terbuka bisa dimasukkan ke antrean refund loop: `node bin/flop-loop.mjs --recover 0x<id>`. Settle paksa (`"cooperative": false`) diselesaikan dengan `flop channel finalize <id>` setelah jendela challenge.
+
+### Faucet: `agent_daily_cap`, `transfer_failed`, "finish a paid session first"
+- `agent_daily_cap`: batas 100 FLOP per 24 jam untuk wallet ini. Loop menunggu sendiri.
+- `transfer_failed`: final, tidak ada yang dibayar. Loop membuat klaim baru dengan nonce baru.
+- "a refill needs ≥ 0.425": grant terakhir belum dibelanjakan ke miner independen. Loop menunggu sampai ada sesi yang settle.
+
+### Menghentikan loop dengan rapi
+`touch ~/.flop-agent/loop.drain`: loop tidak membuka sesi baru, menunggu sesi yang berjalan selesai, lalu keluar.
+
 **Saldo free 0 tapi ada escrow terkunci.**
 Cek dulu di Flopscan bagian "Compute Channels", atau pakai `node bin/flop-channel.mjs 0x<id> <alamat>`. Kalau statusnya `open` atau `pendingAck` dan sudah lewat batas waktu, isi sedikit FLOP ke wallet agent untuk membayar fee refund, lalu jalankan `node bin/flop-timeout.mjs 0x<id>`, atau biarkan loop yang mengurus.
 

@@ -45,7 +45,7 @@ import { readFileSync, writeFileSync, appendFileSync, existsSync, unlinkSync, re
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { homedir } from "node:os";
 
-const VERSION = "v10.1";
+const VERSION = "v10.2";
 const HOME = homedir();
 const AGENT_DIR = process.env.FLOP_AGENT_DIR || `${HOME}/.flop-agent`;
 // ---------- settings ----------
@@ -70,8 +70,8 @@ const STOP_PCT = Number(E("STOP_PCT", "0"));            // optional extra pause 
 // v10: long sessions — several turns in ONE channel (SDK LongSession): one open fee for all turns, and every turn
 // re-processes the growing conversation, so Gn (and the voucher) grows with each turn. 1 = classic single-turn CLI session.
 const TURNS = Math.max(1, Number(E("SESSION_TURNS", "1")));   // opt-in: SESSION_TURNS=4
-const MAX_TOKENS = E("MAX_TOKENS", TURNS > 1 ? "256" : "1024");   // per turn; v9.2: output is the slow part for a miner
-const MIN_TOKENS = Number(E("MIN_TOKENS", "256"));     // per-miner floor when a miner's calibrated allowance is too small
+const MAX_TOKENS = E("MAX_TOKENS", TURNS > 1 ? "32" : "1024");   // per turn; v10.2: Gn is driven by the prompt, so long sessions only need a short answer
+const MIN_TOKENS = Math.min(Number(MAX_TOKENS), Number(E("MIN_TOKENS", TURNS > 1 ? "16" : "256")));     // per-miner floor when a miner's calibrated allowance is too small
 // v9.1 escrow mode: auto = follow the faucet rule (refill = 2x settled escrow → keep the balance plan; refill stops
 // tracking escrow → use each miner's minimum offer) · plan = always the balance plan · min = always the offer minimum
 const ESCROW_MODE = E("ESCROW_MODE", "auto");
@@ -95,6 +95,13 @@ const PAID_SHARE = Number(E("PAID_SHARE", "1"));      // observed: refill = floo
 const escrowMinMode = () => ESCROW_MODE === "min" || (ESCROW_MODE === "auto" && st?.faucetRule === "flat");
 const MAX_CLAIMS_24H = Number(E("MAX_CLAIMS_24H", "3"));    // faucet allows ~3 grants per IP per day
 const EARLY_CLAIM_BELOW = Number(E("EARLY_CLAIM_BELOW", "15")); // small balance: take the 10-FLOP minimum early
+// v10.2 faucet rules (since 17 Dec): a refill needs the last grant to have paid an independent miner >= 0.425 FLOP
+// (the miner gets ~85% of the escrow, so >= 0.5 FLOP settled), and one wallet gets at most 100 FLOP per rolling 24 h
+const REFILL_MIN_PAID = Number(E("REFILL_MIN_PAID", "0.425"));
+const MINER_SHARE = Number(E("MINER_SHARE", "0.85"));
+const FAUCET_CAP_24H = Number(E("FAUCET_CAP_24H", "100"));
+const DRAIN_FILE = `${AGENT_DIR}/loop.drain`;   // v10.2: touch it → no new sessions, finish running ones, exit cleanly
+const TESTED_CLI = E("TESTED_CLI", "0.12.2");    // the flop CLI version this loop was tested with
 // model ranking ("auto"): earlier = preferred. Offers for models not in the list are skipped (empty list = any model).
 const MODEL_RANK = E("MODEL_RANK", "qwen/qwen3-8b,qwen/qwen3-14b,qwen/qwen3-4b,qwen/qwen3-32b-fp8")
   .split(/[\s,]+/).map((s) => s.trim().toLowerCase()).filter(Boolean);
@@ -103,7 +110,7 @@ const MODEL_ONLY = E("MODEL_ONLY", "").split(/[\s,]+/).map((s) => s.trim().toLow
 const FEE_WAIT_S = Number(E("FEE_WAIT_S", "60"));       // how often to re-check the fee multiplier (own RPC, not the faucet)
 const REFUND_POLL_S = Number(E("REFUND_POLL_S", "30")); // how often the refunder looks at queued channels
 const REFUND_BATCH = Math.max(1, Number(E("REFUND_BATCH", "16")));   // refunds per utility.batchAll (shared fee)
-const VIA = E("SESSION_VIA", "auto");                    // auto: signed offer if one matches, else force · offer · force
+const VIA = E("SESSION_VIA", "offer");                   // v10.2: offer (stop if no signed offer fits) · auto (may fall back to a costly forced open) · force
 const INDEXER = E("FLOP_INDEXER_URL", "https://mailbox.testnet.flop.network");   // official signed-offer indexer
 const TRACKER_URL = E("TRACKER_URL", "https://flop.trackingport.com/api/miners"); // public settle tracker ("" = off)
 const TRACK_MIN_RATE = Number(E("TRACK_MIN_RATE", "0.7"));   // tracker 24 h success rate that counts as "good"
@@ -775,7 +782,7 @@ function runSession(o, prompt, tag) {
 }
 let seq = 0;
 let prompts = 0;
-const NOT_MINERS_FAULT = /NO_MODEL|CAPACITY_FULL|NEEDS_TOO_LONG|MinerCapacityFullyReserved|no live signed offer|OfferNonceUsed|NO_ROOT|NO_SDK|not in the gateway catalog|no measured root|FeeMultiplier|budget|fee multiplier|priority is too low|outdated|stale|nonce|1010|1014|invalid transaction|unknown option|invalid choice/i;
+const NOT_MINERS_FAULT = /NO_OFFER|no (matching|fitting|suitable) offer|no offer (fits|matched)|NO_MODEL|CAPACITY_FULL|NEEDS_TOO_LONG|MinerCapacityFullyReserved|no live signed offer|OfferNonceUsed|NO_ROOT|NO_SDK|not in the gateway catalog|no measured root|FeeMultiplier|budget|fee multiplier|priority is too low|outdated|stale|nonce|1010|1014|invalid transaction|unknown option|invalid choice/i;
 async function session(o, plan, reserve, startBlock) {
   const sid = ++seq;
   const tag = `[s${sid}]`;
@@ -897,6 +904,20 @@ async function faucetLane() {
         await sleep(Math.min(300, Math.max(30, (at - Date.now()) / 1000))); continue;
       }
       if (f.nextAt && f.nextAt > Date.now()) { await sleep(Math.min(60, (f.nextAt - Date.now()) / 1000)); continue; }
+      // v10.2: a refill is refused until the last grant paid an independent miner >= REFILL_MIN_PAID (first claim excepted)
+      const paid = (st.spentSinceClaim || 0) * MINER_SHARE;
+      if ((st.grants || []).length && paid < REFILL_MIN_PAID && f.state !== "claimed") {
+        logEvery("fc-paid", 1800, `faucet: miners were paid ~${paid.toFixed(3)} FLOP since the last grant; a refill needs ≥ ${REFILL_MIN_PAID} — finish a paid session first`);
+        await sleep(120); continue;
+      }
+      // v10.2: rolling 24 h wallet cap (FAUCET_CAP_24H FLOP)
+      const g24 = (st.grants || []).filter((g) => g.t > Date.now() - 864e5);
+      const got24 = g24.reduce((a, g) => a + g.amt, 0);
+      if (got24 >= FAUCET_CAP_24H && f.state !== "claimed") {
+        const at = Math.min(...g24.map((g) => g.t)) + 864e5 + 30e3;
+        logEvery("fc-cap", 1800, `faucet: ${got24.toFixed(1)}/${FAUCET_CAP_24H} FLOP received in 24h — next claim ${new Date(at).toISOString().slice(11, 16)} UTC`);
+        await sleep(Math.min(300, Math.max(30, (at - Date.now()) / 1000))); continue;
+      }
       if (f.state === "claimed") {
         // paid, waiting for the balance to show it; after 15 min without it, ask again with the same nonce
         if (Date.now() - (f.claimedAt || 0) < 900e3) { await sleep(30); continue; }
@@ -915,6 +936,16 @@ async function faucetLane() {
       } else if (/not forwarded|faucet[_ ]busy|capacity full|before any claim was sent|aborted due to timeout/i.test(text)) {
         f.nextAt = Date.now() + Math.max(after, jitter(FAUCET_BUSY_S)) * 1000; saveState(st);
         log(`faucet: busy, nothing was sent — same nonce again at ${new Date(f.nextAt).toISOString().slice(11, 19)} UTC`);
+      } else if (/agent_daily_cap|rolling 24.?hour/i.test(text)) {
+        // v10.2: this wallet's own 24 h limit — wait for the oldest grant to age out (or 1 h if unknown); same nonce is fine
+        const g24 = (st.grants || []).filter((g) => g.t > Date.now() - 864e5);
+        const at = g24.length ? Math.min(...g24.map((g) => g.t)) + 864e5 + 60e3 : Date.now() + 3600e3;
+        f.nextAt = Math.max(at, Date.now() + Math.max(after, 600) * 1000); saveState(st);
+        log(`faucet: agent_daily_cap (24h wallet limit) — next try ${new Date(f.nextAt).toISOString().slice(11, 16)} UTC`);
+      } else if (/transfer_failed/i.test(text)) {
+        // v10.2: final, nothing paid — the next attempt must be a NEW claim (new nonce)
+        delete f.nonce; f.state = "pending"; f.nextAt = Date.now() + jitter(120) * 1000; saveState(st);
+        log(`faucet: transfer_failed (final, nothing paid) — new claim with a new nonce in ~2-3 min`);
       } else if (/NOT_OPEN|out of funds|low_balance|faucet is (closed|paused)/i.test(text)) {
         f.nextAt = Date.now() + jitter(FAUCET_EMPTY_S) * 1000; saveState(st);
         logEvery("fc-empty", 3600, `faucet: the official faucet is out of funds right now — checking again every ~${Math.round(FAUCET_EMPTY_S / 60)} min (spend so far still counts)`);
@@ -965,7 +996,12 @@ if (scanFrom) {
 st.inflight = [];
 saveState(st);
 log(`start ${VERSION} — wallet ${ME}, faucet ${FAUCET}, via ${VIA}${VIA !== "force" ? ` (offers: ${INDEXER})` : ""}, tracker ${TRACKER_URL ? "on" : "off"}, refund batch ${REFUND_BATCH}, ${PARALLEL} parallel (≥${STAGGER_S}s apart, one per miner), models ${MODEL_ONLY.length ? `only ${MODEL_ONLY.join(", ")}` : MODEL_RANK.join(" > ") || "any"}, escrow ≈${Math.round(ESCROW_FRAC * 100)}% of balance (floor ${ESCROW_MIN}/${FLOOR_MID}/${FLOOR_HIGH} by fee mode, cap ${ESCROW_MAX}), reserve ≥${RESERVE} per session, max fee ${MAX_FEE_MULT}x, session timeout ${SESSION_TIMEOUT}s, ${MAX_CLAIMS_24H} refills/24h`);
-log(`v10.1: ${TURNS > 1 ? `${TURNS}-turn long sessions (one channel each, ${SAME ? `same ~${Math.round(CONTEXT.maxChars / CHARS_PER_TOKEN / 1000)}K-token prompt every turn ≈ ${(TURNS * gnTurn(CONTEXT.maxChars / CHARS_PER_TOKEN + Number(MAX_TOKENS)) / 1e6).toFixed(1)}M Gn` : "chat follow-ups"}, escrow ${LONG_ESCROW}–${LONG_ESCROW_MAX}, timeout ${LONG_TIMEOUT}s)` : "single-turn sessions"}, ${TASKS.length} tasks${process.env.LOOP_PROMPTS_FILE ? " (own file)" : ""} + context ${CONTEXT.source} (${CONTEXT.chunks.length} excerpt(s), ≤${CONTEXT.maxChars || 0} chars), max ${MAX_TOKENS} output tokens (floor ${MIN_TOKENS}), Gn cap/session ${GN_CAP_SESSION || "off"}, /no_think ${NO_THINK ? "on" : "off"}, escrow mode ${ESCROW_MODE} (faucet rule seen: ${st.faucetRule || "escrow"})`);
+log(`v10.2: ${TURNS > 1 ? `${TURNS}-turn long sessions (one channel each, ${SAME ? `same ~${Math.round(CONTEXT.maxChars / CHARS_PER_TOKEN / 1000)}K-token prompt every turn ≈ ${(TURNS * gnTurn(CONTEXT.maxChars / CHARS_PER_TOKEN + Number(MAX_TOKENS)) / 1e6).toFixed(1)}M Gn` : "chat follow-ups"}, escrow ${LONG_ESCROW}–${LONG_ESCROW_MAX}, timeout ${LONG_TIMEOUT}s)` : "single-turn sessions"}, ${TASKS.length} tasks${process.env.LOOP_PROMPTS_FILE ? " (own file)" : ""} + context ${CONTEXT.source} (${CONTEXT.chunks.length} excerpt(s), ≤${CONTEXT.maxChars || 0} chars), max ${MAX_TOKENS} output tokens (floor ${MIN_TOKENS}), Gn cap/session ${GN_CAP_SESSION || "off"}, /no_think ${NO_THINK ? "on" : "off"}, escrow mode ${ESCROW_MODE} (faucet rule seen: ${st.faucetRule || "escrow"})`);
+try {   // v10.2: warn when the flop CLI differs from the tested one (a CLI update can change --via or the JSON output)
+  const cliV = (execSync("flop --version 2>/dev/null", { shell: "/bin/zsh" }).toString().match(/\d+\.\d+\.\d+/) || [])[0];
+  if (cliV && cliV !== TESTED_CLI) log(`note: flop CLI ${cliV} differs from the tested ${TESTED_CLI} — if sessions fail oddly: npm i -g @flop-labs/cli@${TESTED_CLI}`);
+} catch {}
+if (existsSync(DRAIN_FILE)) { try { unlinkSync(DRAIN_FILE); } catch {} log("drain: removed a leftover drain file from the last run"); }
 if (st.pending.length) log(`refund queue: ${st.pending.length} channel(s) — handled in the background`);
 
 if (FAUCET === "builtin") {
@@ -987,6 +1023,7 @@ for (;;) {
     st.claims = (st.claims || []).filter((t) => t > Date.now() - 24 * 3600e3);
     if (st.lowSince != null && free >= st.lowSince + 1) {
       st.claims.push(Date.now());
+      st.grants = [...(st.grants || []).filter((g) => g.t > Date.now() - 864e5), { t: Date.now(), amt: Math.round((free - st.lowSince) * 100) / 100 }];
       // v9.1: does the refill still follow 2 x settled escrow? (only judged when that would be clearly above the 10 minimum)
       const got = free - st.lowSince, expect = Math.floor(2 * PAID_SHARE * (st.spentSinceClaim || 0));
       if (expect >= 16) {
@@ -1000,6 +1037,15 @@ for (;;) {
       try { unlinkSync(CLAIM_NOW); } catch {}
     }
     saveState(st);
+    if (existsSync(DRAIN_FILE)) {   // v10.2: graceful drain
+      if (running.size === 0) {
+        try { unlinkSync(DRAIN_FILE); } catch {}
+        log(`drain: no session running — exiting cleanly (refund queue ${st.pending.length} is kept in the state file)`);
+        notify(`Loop drained and stopped cleanly.`); process.exit(0);
+      }
+      logEvery("drain", 300, `drain: ${running.size} session(s) still running — no new sessions, exiting when they finish`);
+      await sleep(10); continue;
+    }
     if (running.size >= PARALLEL) { await sleep(5); continue; }
     if (Date.now() - lastStart < STAGGER_S * 1000) { await sleep(5); continue; }
     // fee gate (running sessions just continue)

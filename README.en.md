@@ -36,7 +36,7 @@ The detailed documentation is in Indonesian in [`docs/`](docs/), with diagrams i
 ## Quick start
 
 ```bash
-npm install -g @flop-labs/cli@latest            # Node.js 22+
+npm install -g @flop-labs/cli@0.12.2            # Node.js 22+
 git clone https://github.com/0xAshcry/flop-agent-toolkit.git && cd flop-agent-toolkit
 mkdir -p ~/.flop-agent && chmod 700 ~/.flop-agent
 cp /path/to/polkadotjs-export.json ~/.flop-agent/agent-hot.json     # a DEDICATED agent wallet

@@ -2,7 +2,7 @@
 
 ## Kebutuhan
 - **Node.js 22+** (`node -v`)
-- **CLI resmi FLOP:** `npm install -g @flop-labs/cli@latest`, lalu cek dengan `flop --version`. Pakai versi yang mendukung runtime testnet saat ini (0.11.1 atau lebih baru).
+- **CLI resmi FLOP:** `npm install -g @flop-labs/cli@0.12.2`, lalu cek dengan `flop --version`. Loop v10.2 diuji dengan 0.12.2 dan memberi peringatan kalau versinya berbeda (`TESTED_CLI`).
 - macOS (`zsh`, `launchd`) atau Linux (`zsh`/`bash`, `tmux` atau `systemd`)
 - Satu **wallet khusus agent** dalam format keystore Polkadot.js JSON yang terenkripsi
 

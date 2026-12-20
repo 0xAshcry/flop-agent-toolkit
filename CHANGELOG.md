@@ -1,5 +1,16 @@
 # Changelog
 
+## 1.5.2 — 2026-12-21 (loop v10.2)
+Menyesuaikan dengan aturan faucet terbaru dan panduan komunitas (RosieLabs Flop Guide), tetap satu wallet.
+- `SESSION_VIA` bawaan sekarang `offer`: kalau tidak ada offer bertanda tangan yang cocok, CLI berhenti sebelum membuka channel. `auto` bisa jatuh ke forced open yang lebih mahal dan perlu pemulihan. "Tidak ada offer" tidak dihitung sebagai kesalahan miner.
+- Aturan refill faucet (sejak 17 Des): refill baru diminta kalau grant terakhir sudah membayar miner independen ≥ `REFILL_MIN_PAID` (0,425 FLOP; miner menerima ±85% escrow, `MINER_SHARE`). Klaim pertama tidak terkena syarat ini.
+- Batas wallet 100 FLOP per 24 jam bergulir (`FAUCET_CAP_24H`): jumlah setiap refill dicatat (`grants` di state), dan loop menunggu grant tertua keluar dari jendela 24 jam.
+- Error faucet baru: `agent_daily_cap` → tunggu sampai jendela 24 jam terbuka; `transfer_failed` → final, tidak ada yang dibayar, klaim berikutnya memakai nonce baru.
+- Long session: `MAX_TOKENS` bawaan 32 per turn (sebelumnya 256) dan `MIN_TOKENS` 16. Gn (dan voucher) didominasi prompt, jadi jawaban pendek mempercepat sesi tanpa mengurangi voucher.
+- Drain: `touch ~/.flop-agent/loop.drain` → tidak membuka sesi baru, menunggu sesi yang berjalan selesai, lalu keluar dengan rapi (antrean refund tetap di state). File drain sisa dihapus saat start.
+- Peringatan saat start kalau versi `flop` CLI berbeda dari yang diuji (`TESTED_CLI`, bawaan 0.12.2).
+- Diuji dengan chain/SDK tiruan (offer, drain, `agent_daily_cap`, `transfer_failed`, syarat 0,425, batas 100/24 jam). Belum diuji di chain.
+
 ## 1.5.1 — 2026-12-19 (loop v10.1)
 Mengikuti resep long session yang terbukti di chain (Qwen3-14B, 4 turn, prompt ±40K token yang sama tiap turn, 256 token, escrow 0,5 → 7,5 juta Gn, voucher 0,15, settle PAID).
 - `LONG_PROMPT=same` (bawaan): setiap turn mengirim **prompt yang sama** yang mengisi sebagian besar konteks model (`LONG_PROMPT_CHARS`, bawaan 110.000 karakter ≈ 30–35K token; batas Qwen3-14B 40.960 token). `chat` = pertanyaan lanjutan v10.
