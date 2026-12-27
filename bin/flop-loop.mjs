@@ -45,7 +45,7 @@ import { readFileSync, writeFileSync, appendFileSync, existsSync, unlinkSync, re
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { homedir } from "node:os";
 
-const VERSION = "v10.2";
+const VERSION = "v10.3";
 const HOME = homedir();
 const AGENT_DIR = process.env.FLOP_AGENT_DIR || `${HOME}/.flop-agent`;
 // ---------- settings ----------
@@ -69,7 +69,26 @@ const RESERVE = Number(E("RESERVE", "0.8"));            // minimum kept free for
 const STOP_PCT = Number(E("STOP_PCT", "0"));            // optional extra pause at or below this % of the last high (0 = off)
 // v10: long sessions — several turns in ONE channel (SDK LongSession): one open fee for all turns, and every turn
 // re-processes the growing conversation, so Gn (and the voucher) grows with each turn. 1 = classic single-turn CLI session.
-const TURNS = Math.max(1, Number(E("SESSION_TURNS", "1")));   // opt-in: SESSION_TURNS=4
+// v10.3 long-haul: the turn count of each long session is planned per offer — min(offer maxTurns, max_turns,
+// what the balance can cover) — instead of a fixed SESSION_TURNS. Settings live in <agent dir>/haul.json
+// (re-read every loop; see docs/CONFIG.md) or in env (HAUL_MODE, HAUL_MIN_TURNS, HAUL_MAX_TURNS, …).
+// voucher = min(escrow, Gn × 2e-8), so a long-haul escrow is sized to the voucher it can earn (+5%).
+const HAUL_FILE = E("HAUL_FILE", `${AGENT_DIR}/haul.json`);
+function haul() {
+  let f = {};
+  try { f = JSON.parse(readFileSync(HAUL_FILE, "utf8")); } catch {}
+  const l = f.long || {};
+  const num = (v, d) => (Number.isFinite(Number(v)) && v !== "" && v != null ? Number(v) : Number(d));
+  return {
+    on: String(f.mode || E("HAUL_MODE", "short")).toLowerCase() === "long",
+    min: Math.max(2, num(l.min_turns, E("HAUL_MIN_TURNS", "20"))),
+    max: Math.min(1024, Math.max(2, num(l.max_turns, E("HAUL_MAX_TURNS", "400")))),
+    secPerTurn: Math.max(3, num(l.sec_per_turn, E("HAUL_SEC_PER_TURN", "20"))),
+    escrowCap: Math.max(0.5, num(l.escrow_cap, E("HAUL_ESCROW_CAP", "10"))),
+  };
+}
+const HAUL_AT_START = haul().on;   // mode short ↔ long needs a restart; turn limits are re-read live
+const TURNS = Math.max(1, Number(E("SESSION_TURNS", HAUL_AT_START ? "4" : "1")));   // opt-in: SESSION_TURNS=4 · long-haul plans per offer
 const MAX_TOKENS = E("MAX_TOKENS", TURNS > 1 ? "32" : "1024");   // per turn; v10.2: Gn is driven by the prompt, so long sessions only need a short answer
 const MIN_TOKENS = Math.min(Number(MAX_TOKENS), Number(E("MIN_TOKENS", TURNS > 1 ? "16" : "256")));     // per-miner floor when a miner's calibrated allowance is too small
 // v9.1 escrow mode: auto = follow the faucet rule (refill = 2x settled escrow → keep the balance plan; refill stops
@@ -327,6 +346,12 @@ if (LONG_WORKER) {
         if (!cap || !rate) break;   // unknown → let the SDK decide
         const free = cap - used, need = job.estGnSession ? Math.ceil(job.estGnSession / rate) : 0;
         const windowBlocks = Math.floor(job.windowSeconds / 2);
+        if (need && need > 0.6 * windowBlocks && job.haulMin) {
+          // long-haul: fewer turns that still fit the miner's allowance window
+          const perTurn = job.estGnSession / job.turns;
+          const fit = Math.floor((0.6 * windowBlocks * rate) / perTurn);
+          if (fit >= job.haulMin) { console.error(`turn 0/${job.turns}: auto turns ${job.turns} -> ${fit} (allowance window)`); job.estGnSession = fit * perTurn; job.turns = fit; continue; }
+        }
         if (need && need > 0.6 * windowBlocks) throw Object.assign(new Error(`NEEDS_TOO_LONG: ${need} blocks of allowance > 0.6 × ${windowBlocks}`), { code: "NEEDS_TOO_LONG" });
         if (free >= rate) { console.error(`turn 0/${job.turns}: capacity ok (cap ${cap}, rate ${rate}, free ${free}, need ${need} blocks)`); break; }
         if (waited >= job.capWaitS) throw Object.assign(new Error(`CAPACITY_FULL: free ${free} < rate ${rate} after ${job.capWaitS}s`), { code: "CAPACITY_FULL" });
@@ -672,7 +697,22 @@ async function pickOffer(st, plan, busy) {
   const now = Date.now();
   const cands = [];
   // trusted miners get the planned escrow; untested / shaky ones only a small probe escrow
-  const escrowFor = (m, minE) => {
+  const H = haul();
+  const haulOn = TURNS > 1 && H.on;
+  const gnT = gnTurn(CONTEXT.maxChars / CHARS_PER_TOKEN + Number(MAX_TOKENS));   // Gn per long-haul turn (same prompt every turn)
+  const vPerTurn = gnT * 2e-8 * 1.05;                                            // escrow needed per turn (voucher + 5%)
+  const haulPlan = (minE, maxTurns) => {
+    const byFunds = Math.floor(Math.min(plan.maxEscrow, H.escrowCap) / vPerTurn);
+    const turns = Math.min(H.max, maxTurns > 0 ? maxTurns : H.max, byFunds);
+    if (turns < H.min) return null;
+    const want = turns * gnT * 2e-8;
+    if (minE > Math.max(20, want * 15)) return null;   // a huge lock for a small voucher
+    const escrow = Math.max(LONG_ESCROW, Math.ceil((minE * 1.05 + 0.01) * 100) / 100, Math.ceil(want * 1.05 * 100) / 100);
+    return escrow > Math.min(plan.maxEscrow, H.escrowCap) ? null : { escrow, turns };
+  };
+  const turnsOf = new Map();
+  const escrowFor = (m, minE, maxTurns = 0) => {
+    if (haulOn) { const hp = haulPlan(minE, maxTurns); if (!hp) return Infinity; turnsOf.set(m, hp.turns); return hp.escrow; }
     if (TURNS > 1) return minE > LONG_ESCROW_MAX ? Infinity : Math.max(LONG_ESCROW, Math.ceil(minE * 100) / 100);
     const x = stat(st, m);
     const base = proven(x) ? plan.escrow : Math.min(plan.escrow, Math.max(plan.floor, PROBE_ESCROW || 0));
@@ -689,8 +729,8 @@ async function pickOffer(st, plan, busy) {
     if (!o.capacity_fits || o.routable === false || !o.endpoint || !o.model_slug) continue;
     if (o.capacity_free_slots != null && Number(o.capacity_free_slots) <= 0) continue;
     const minE = Number(BigInt(o.offer.minEscrow) * 10000n / UNIT) / 1e4;
-    const escrow = escrowFor(miner, minE);
-    if (escrow > plan.maxEscrow || escrow > ESCROW_MAX) continue;
+    const escrow = escrowFor(miner, minE, Number(o.offer?.maxTurns ?? o.max_turns ?? 0));
+    if (escrow > plan.maxEscrow || escrow > (haulOn ? H.escrowCap : ESCROW_MAX)) continue;
     cands.push({ miner, endpoint: o.endpoint, model: o.model_slug, escrow, x: stat(st, miner),
       free: Number(o.capacity_free_slots ?? 1), inFeed: true, t: track.get(miner) });
   }
@@ -721,6 +761,7 @@ async function pickOffer(st, plan, busy) {
     || rank(a) - rank(b) || a.escrow - b.escrow);
   // check the endpoint answers before locking any escrow; skip dead ones
   for (const c of cands.slice(0, 8)) {
+    if (haulOn) { if (!Number.isFinite(c.escrow)) continue; c.turns = turnsOf.get(c.miner); }
     if (await endpointUp(c.endpoint)) return c;
     log(`skip ${c.endpoint}: endpoint not answering`);
     stat(st, c.miner).lastFail = Date.now() - Math.max(0, FAIL_COOLDOWN_H * 3600e3 - 3600e3);   // endpoint down: retry it in ~1 h
@@ -735,18 +776,24 @@ function runSession(o, prompt, tag) {
     if (TURNS > 1) {
       // v10: long session in a child process (keeps the SDK's state and our scheduler apart)
       const runId = `${Date.now()}-${o.miner.slice(0, 8)}`;
-      const job = { rpc: RPC, miner: o.miner, endpoint: o.endpoint, model: o.model, escrow: o.escrow, prompt, turns: TURNS,
+      const H = haul();
+      const turns = o.turns || TURNS;
+      const haulOn = H.on && o.turns > 0;
+      const runS = turns * H.secPerTurn + 1800;   // turns + the allowance wait before close
+      const job = { rpc: RPC, miner: o.miner, endpoint: o.endpoint, model: o.model, escrow: o.escrow, prompt, turns, haulMin: haulOn ? H.min : 0,
         maxTokens: Number(o.tokens || MAX_TOKENS), maxFeeMult: MAX_FEE_MULT, indexer: INDEXER || undefined, same: SAME,
-        escrowMax: Math.max(o.escrow, LONG_ESCROW_MAX), estGnSession: SAME ? TURNS * gnTurn(prompt.length / CHARS_PER_TOKEN + Number(o.tokens || MAX_TOKENS)) : 0,
+        escrowMax: haulOn ? o.escrow : Math.max(o.escrow, LONG_ESCROW_MAX), estGnSession: SAME ? turns * gnTurn(prompt.length / CHARS_PER_TOKEN + Number(o.tokens || MAX_TOKENS)) : 0,
         capWaitS: Number(E("LONG_CAP_WAIT_S", "120")),
-        windowSeconds: Number(E("LONG_WINDOW_S", "3600")), minOfferWindowSeconds: Number(E("LONG_MIN_OFFER_S", "2400")), maxLockSeconds: 4 * 3600,
+        windowSeconds: haulOn ? Math.min(4 * 3600, Math.max(Number(E("LONG_WINDOW_S", "3600")), Math.round(runS * 1.3))) : Number(E("LONG_WINDOW_S", "3600")), minOfferWindowSeconds: Number(E("LONG_MIN_OFFER_S", "2400")), maxLockSeconds: 4 * 3600,
         journalDir: `${AGENT_DIR}/long-journal/${runId}`, runId, followups: FOLLOWUPS.map((f) => (NO_THINK && /qwen/i.test(o.model) ? `${f} /no_think` : f)) };
       const p = spawn(process.execPath, [fileURLToPath(import.meta.url), "--long-worker"], { env: { ...process.env, LONG_JOB: JSON.stringify(job) } });
       let out = "";
       p.stdout.on("data", (d) => { out += d; });
-      p.stderr.on("data", (d) => { const t = String(d); if (/^turn \d/m.test(t)) log(`${tag} ${t.trim().split("\n").filter((l) => /^turn \d/.test(l)).join(" · ")}`); else out += t; });
+      // long-haul: log turn 1, every 25th, the last and any auto-trim (hundreds of turns would flood the log)
+      const showTurn = (l) => { const m = l.match(/^turn (\d+)\/(\d+)/); if (!m) return false; const i = Number(m[1]), n = Number(m[2]); return turns <= 12 || i <= 1 || i === n || i % 25 === 0 || /auto turns|retry/.test(l); };
+      p.stderr.on("data", (d) => { const t = String(d); if (/^turn \d/m.test(t)) { const ls = t.trim().split("\n").filter(showTurn); if (ls.length) log(`${tag} ${ls.join(" · ")}`); } else out += t; });
       let timedOut = false;
-      const limit = Math.max(LONG_TIMEOUT, SESSION_TIMEOUT + TURNS * 180) * 1000;
+      const limit = (haulOn ? Math.max(LONG_TIMEOUT, runS + 600) : Math.max(LONG_TIMEOUT, SESSION_TIMEOUT + TURNS * 180)) * 1000;
       const kill = setTimeout(() => { timedOut = true; log(`${tag} long session passed ${limit / 1000}s — stopping it (channel will be refunded)`); p.kill("SIGTERM"); }, limit);
       p.on("close", () => {
         clearTimeout(kill);
@@ -792,7 +839,7 @@ async function session(o, plan, reserve, startBlock) {
   st.inflight = (st.inflight || []).concat({ sid, startBlock, miner: o.miner, escrow: o.escrow });
   saveState(st);
   o.tokens = tokFor(o.miner);
-  log(`${tag} session #${st.count} today → ${o.endpoint} (${o.miner.slice(0, 8)}…) ${o.model}, escrow ${o.escrow}, max ${o.tokens} tok${o.escrow < plan.escrow ? " (probe)" : ""} [${minerTag(st, o.miner)}] · ${running.size}/${PARALLEL} running`);
+  log(`${tag} session #${st.count} today → ${o.endpoint} (${o.miner.slice(0, 8)}…) ${o.model}, escrow ${o.escrow}${o.turns ? `, ${o.turns} turns (long-haul ≈${(o.turns * gnTurn(CONTEXT.maxChars / CHARS_PER_TOKEN + Number(MAX_TOKENS)) / 1e6).toFixed(0)}M Gn)` : ""}, max ${o.tokens} tok${o.escrow < plan.escrow ? " (probe)" : ""} [${minerTag(st, o.miner)}] · ${running.size}/${PARALLEL} running`);
   try {
     // the CLI signs the channel open in its first seconds: hold the wallet's tx lock meanwhile
     let done;
@@ -996,7 +1043,7 @@ if (scanFrom) {
 st.inflight = [];
 saveState(st);
 log(`start ${VERSION} — wallet ${ME}, faucet ${FAUCET}, via ${VIA}${VIA !== "force" ? ` (offers: ${INDEXER})` : ""}, tracker ${TRACKER_URL ? "on" : "off"}, refund batch ${REFUND_BATCH}, ${PARALLEL} parallel (≥${STAGGER_S}s apart, one per miner), models ${MODEL_ONLY.length ? `only ${MODEL_ONLY.join(", ")}` : MODEL_RANK.join(" > ") || "any"}, escrow ≈${Math.round(ESCROW_FRAC * 100)}% of balance (floor ${ESCROW_MIN}/${FLOOR_MID}/${FLOOR_HIGH} by fee mode, cap ${ESCROW_MAX}), reserve ≥${RESERVE} per session, max fee ${MAX_FEE_MULT}x, session timeout ${SESSION_TIMEOUT}s, ${MAX_CLAIMS_24H} refills/24h`);
-log(`v10.2: ${TURNS > 1 ? `${TURNS}-turn long sessions (one channel each, ${SAME ? `same ~${Math.round(CONTEXT.maxChars / CHARS_PER_TOKEN / 1000)}K-token prompt every turn ≈ ${(TURNS * gnTurn(CONTEXT.maxChars / CHARS_PER_TOKEN + Number(MAX_TOKENS)) / 1e6).toFixed(1)}M Gn` : "chat follow-ups"}, escrow ${LONG_ESCROW}–${LONG_ESCROW_MAX}, timeout ${LONG_TIMEOUT}s)` : "single-turn sessions"}, ${TASKS.length} tasks${process.env.LOOP_PROMPTS_FILE ? " (own file)" : ""} + context ${CONTEXT.source} (${CONTEXT.chunks.length} excerpt(s), ≤${CONTEXT.maxChars || 0} chars), max ${MAX_TOKENS} output tokens (floor ${MIN_TOKENS}), Gn cap/session ${GN_CAP_SESSION || "off"}, /no_think ${NO_THINK ? "on" : "off"}, escrow mode ${ESCROW_MODE} (faucet rule seen: ${st.faucetRule || "escrow"})`);
+log(`v10.3: ${TURNS > 1 && HAUL_AT_START ? (() => { const H = haul(), g = gnTurn(CONTEXT.maxChars / CHARS_PER_TOKEN + Number(MAX_TOKENS)); return `LONG-HAUL ${H.min}–${H.max} turns per session (≈${(g / 1e6).toFixed(2)}M Gn/turn → ${(g * 2e-8).toFixed(3)} voucher/turn), escrow = Gn × 2e-8 × 1.05 (cap ${H.escrowCap}), ${H.secPerTurn}s/turn · config ${existsSync(HAUL_FILE) ? HAUL_FILE : "env"} · `; })() : ""}${TURNS > 1 ? `${TURNS}-turn long sessions (one channel each, ${SAME ? `same ~${Math.round(CONTEXT.maxChars / CHARS_PER_TOKEN / 1000)}K-token prompt every turn ≈ ${(TURNS * gnTurn(CONTEXT.maxChars / CHARS_PER_TOKEN + Number(MAX_TOKENS)) / 1e6).toFixed(1)}M Gn` : "chat follow-ups"}, escrow ${LONG_ESCROW}–${LONG_ESCROW_MAX}, timeout ${LONG_TIMEOUT}s)` : "single-turn sessions"}, ${TASKS.length} tasks${process.env.LOOP_PROMPTS_FILE ? " (own file)" : ""} + context ${CONTEXT.source} (${CONTEXT.chunks.length} excerpt(s), ≤${CONTEXT.maxChars || 0} chars), max ${MAX_TOKENS} output tokens (floor ${MIN_TOKENS}), Gn cap/session ${GN_CAP_SESSION || "off"}, /no_think ${NO_THINK ? "on" : "off"}, escrow mode ${ESCROW_MODE} (faucet rule seen: ${st.faucetRule || "escrow"})`);
 try {   // v10.2: warn when the flop CLI differs from the tested one (a CLI update can change --via or the JSON output)
   const cliV = (execSync("flop --version 2>/dev/null", { shell: "/bin/zsh" }).toString().match(/\d+\.\d+\.\d+/) || [])[0];
   if (cliV && cliV !== TESTED_CLI) log(`note: flop CLI ${cliV} differs from the tested ${TESTED_CLI} — if sessions fail oddly: npm i -g @flop-labs/cli@${TESTED_CLI}`);
@@ -1067,6 +1114,7 @@ for (;;) {
     const held = keepEach * (running.size + st.pending.length);
     const avail = free - held;
     const target0 = minMode ? floor : Math.min(ESCROW_MAX, Math.max(floor, Math.round(free * ESCROW_FRAC * 100) / 100));
+    // v10.3: in long-haul the offer picker sizes the escrow (up to the balance and HAUL escrow cap)
     const openFee = openFeeEst(target0, mult, refundFee);
     const affordMax = Math.floor((avail - keepEach - openFee) * 100) / 100;
     const target = target0;

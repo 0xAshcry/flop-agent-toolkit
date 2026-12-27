@@ -180,6 +180,7 @@ Penjelasan lengkap tiap skema, termasuk alasan dan angkanya, ada di [docs/SCHEME
 | 17 | **Long session multi-turn** (v10) | `SESSION_TURNS=4`: beberapa turn dalam satu channel lewat `LongSession` SDK. Fee open sekali, Gn tumbuh tiap turn, batas fee langsung ke SDK (tanpa patch 50×). Opsional `MODEL_ONLY=qwen/qwen3-14b`. |
 | 18 | **Resep 4-turn terbukti** (v10.1) | Prompt penuh ±30–40K token yang sama tiap turn (Gn kuadratik), escrow 0,5, gate kapasitas on-chain, retry turn, rumus Gn yang benar. Satu wallet. |
 | 19 | **Aturan faucet terbaru + drain** (v10.2) | `--via offer` bawaan, syarat refill 0,425 FLOP ke miner independen, batas 100 FLOP/24 jam, `agent_daily_cap`/`transfer_failed`, jawaban 32 token di long session, `touch ~/.flop-agent/loop.drain` untuk berhenti rapi. |
+| 20 | **Long-haul** (v10.3) | `HAUL_MODE=long` atau `~/.flop-agent/haul.json`: turn per sesi mengikuti `maxTurns` offer (20–400, maks 1024) dan saldo, escrow = voucher yang bisa didapat + 5%, turn dipangkas otomatis kalau jendela allowance miner terlalu kecil. Satu fee open untuk ratusan turn. Satu wallet. |
 | 13 | **Offer bertanda tangan + tracker settle + refund gabungan** (v8) | Lebih sedikit `pendingAck`, miner dipilih dari yang benar-benar sedang settle, dan banyak refund dibayar dengan satu fee. |
 | 12 | **Sesi paralel + refund di latar belakang** (v7) | Sesi gagal tidak lagi menahan loop ±20 menit. Beberapa miner dipakai sekaligus, beberapa model (14b/8b/4b/32b) dipilih otomatis, dan transaksi wallet diantrekan supaya nonce tidak tabrakan. |
 

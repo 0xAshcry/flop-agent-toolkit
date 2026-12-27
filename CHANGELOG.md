@@ -1,5 +1,14 @@
 # Changelog
 
+## 1.5.3 — 2026-12-28 (loop v10.3)
+Long-haul: mengadaptasi preset "FLOP Long-Haul" untuk satu wallet di MacBook.
+- `HAUL_MODE=long` (atau `~/.flop-agent/haul.json` dengan `"mode": "long"`, contoh di `config/haul.example.json`). Jumlah turn tiap sesi direncanakan per offer: `min(maxTurns offer, max_turns, yang bisa dibiayai saldo)`; offer yang muat kurang dari `min_turns` dilewati. Batas turn dibaca ulang tiap loop.
+- Escrow dihitung dari voucher yang bisa didapat: `turns × Gn/turn × 2e-8 × 1,05`, minimal `LONG_ESCROW` dan `minEscrow × 1,05 + 0,01`, maksimal `HAUL_ESCROW_CAP` (bawaan 10) dan saldo yang aman. Miner yang minta lock jauh di atas voucher (`minEscrow > max(20, voucher × 15)`) dilewati.
+- Gate allowance di worker tidak langsung gagal: kalau `need > 0,6 × jendela`, turn dipangkas ke yang masih muat (`auto turns N -> M`), selama tidak di bawah `min_turns`.
+- Jendela channel dan timeout mengikuti jumlah turn (`turns × HAUL_SEC_PER_TURN + 1800` detik, jendela maks 4 jam). Log turn diringkas (turn 1, tiap 25, terakhir, retry, auto-trim).
+- Tidak diambil dari preset: wallet/box tambahan dan penyeimbang lintas wallet (tetap satu wallet), bypass guard channel aktif, perang tip prioritas, sesi DeepSeek dengan escrow ±100 FLOP.
+- Belum diuji di chain; diperiksa sintaksnya saja. Butuh saldo: 20 turn Qwen3-14B ≈ 0,55 FLOP escrow, 400 turn ≈ 10,8 FLOP.
+
 ## 1.5.2 — 2026-12-21 (loop v10.2)
 Menyesuaikan dengan aturan faucet terbaru dan panduan komunitas (RosieLabs Flop Guide), tetap satu wallet.
 - `SESSION_VIA` bawaan sekarang `offer`: kalau tidak ada offer bertanda tangan yang cocok, CLI berhenti sebelum membuka channel. `auto` bisa jatuh ke forced open yang lebih mahal dan perlu pemulihan. "Tidak ada offer" tidak dihitung sebagai kesalahan miner.

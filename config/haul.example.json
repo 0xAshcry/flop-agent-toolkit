@@ -1,0 +1,9 @@
+{
+  "mode": "long",
+  "long": {
+    "min_turns": 20,
+    "max_turns": 400,
+    "sec_per_turn": 20,
+    "escrow_cap": 10
+  }
+}

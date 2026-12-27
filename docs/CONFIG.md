@@ -93,6 +93,11 @@ Fee buka channel diukur dari sesi sebelumnya (saldo turun dikurangi escrow) dan 
 | `LONG_PROMPT` | `same` | v10.1: `same` = prompt penuh yang sama tiap turn; `chat` = pertanyaan lanjutan |
 | `LONG_PROMPT_CHARS` | `110000` | Panjang prompt mode `same` (≈ chars/3,6 token). Jaga di bawah batas konteks model (Qwen3-14B 40.960 token). |
 | `LONG_ESCROW` / `LONG_ESCROW_MAX` | `0.5` / `1` | Escrow mode long; miner dengan minimum offer di atas MAX dilewati |
+| `HAUL_MODE` | `short` | v10.3: `long` = long-haul. Jumlah turn per sesi direncanakan per offer: `min(maxTurns offer, max_turns, yang bisa dibiayai saldo)`. Bisa juga lewat `~/.flop-agent/haul.json` (`"mode": "long"`). Ganti mode perlu restart. |
+| `HAUL_MIN_TURNS` / `HAUL_MAX_TURNS` | `20` / `400` | Offer yang hanya muat di bawah min dilewati; max maksimal 1024. Dibaca ulang tiap loop dari `haul.json` (`long.min_turns`, `long.max_turns`). |
+| `HAUL_ESCROW_CAP` | `10` | Escrow maksimum per sesi long-haul. Escrow = `turns × Gn/turn × 2e-8 × 1,05` (voucher + 5%), minimal `LONG_ESCROW` dan `minEscrow × 1,05`. |
+| `HAUL_SEC_PER_TURN` | `20` | Perkiraan detik per turn, untuk jendela channel dan timeout (`turns × detik + 1800`, jendela maks 4 jam). |
+| `HAUL_FILE` | `~/.flop-agent/haul.json` | Lokasi file konfigurasi long-haul (contoh: `config/haul.example.json`). |
 | `LONG_TIMEOUT` | `2400` | Batas total satu long session (termasuk menunggu allowance sebelum close) |
 | `LONG_CAP_WAIT_S` | `120` | Lama menunggu kapasitas miner kosong sebelum dilewati |
 | `MODEL_ONLY` | *(kosong)* | Hanya model ini, dipisah koma (contoh `qwen/qwen3-14b`). Kosong = semua. |
