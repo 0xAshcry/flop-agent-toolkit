@@ -1,5 +1,19 @@
 # Changelog
 
+## 1.5.4 — 2026-12-28 (loop v10.4)
+Mengadaptasi temuan baru dari flop_farmOS (https://github.com/frianowzki/flopinowzki, by @frianowzki) dan preset Long-Haul, tetap satu wallet. Ide-idenya ditulis ulang, bukan kode yang disalin.
+- **Snapshot gate setelah turn 1.** Chain hanya mau men-settle `snapshot × blok berlalu`. Snapshot ditulis saat channel dibuka (`computeChannel.channelCalibrationSnapshots`). Worker membacanya setelah turn pertama, lalu menghitung `budgetGn = snap × (maxDuration − 120) × 0,85` dan memangkas jumlah turn supaya muat (`auto turns N -> M (snapshot gate)`).
+- **Adaptive stop.** Tiap 5 turn, worker membandingkan blok yang tersisa sampai deadline dengan median blok per turn ditambah waktu tunggu allowance. Turn dipangkas, atau sesi berhenti, supaya channel masih sempat ditutup sebelum deadline.
+- **flop-miner-doctor** (`FLOP_DOCTOR_URL`, public, read-only, cache 10 menit):
+  - Miner dengan `freeSlots = 0` dilewati.
+  - Ranking: OPTIMAL > READY > tidak dikenal.
+  - Jumlah turn long-haul dibatasi oleh `channelCeilingGn` miner, karena turn lebih dari itu tidak akan dibayar.
+  - Saat start dan tiap 30 menit, audit agent dicatat ke log: status refill gate dan channel macet. Channel yang `isRecoverable` dimasukkan ke antrean refund, yang tetap hanya timeout kalau fee-nya layak.
+- **Escrow minimum 0,52** (`ESCROW_MIN`, `LONG_ESCROW`; sebelumnya 0,5). Sesi 0,48 hanya membayar miner ±0,408, kurang dari syarat 0,425, sehingga faucet menjawab `403 agent_spend_missing`. Pada 28 Des doctor merekomendasikan 0,52.
+- **Profil `volume`** di haul.json (`"mode": "volume"`): 12–48 turn per sesi, escrow cap 3. Lebih banyak settle, risiko per sesi lebih kecil. Profil `long` tidak berubah.
+- Tidak diadopsi dari flop_farmOS: farm multi-wallet ("boxes", boxsniper, rebalancer), indexer tambahan untuk forced open, perang tip, dan sesi DeepSeek dengan escrow besar.
+- Diperiksa dengan `node --check` dan uji hitungan offline; belum diuji di chain.
+
 ## 1.5.3 — 2026-12-28 (loop v10.3)
 Long-haul: mengadaptasi preset "FLOP Long-Haul" untuk satu wallet di MacBook.
 - `HAUL_MODE=long` (atau `~/.flop-agent/haul.json` dengan `"mode": "long"`, contoh di `config/haul.example.json`). Jumlah turn tiap sesi direncanakan per offer: `min(maxTurns offer, max_turns, yang bisa dibiayai saldo)`; offer yang muat kurang dari `min_turns` dilewati. Batas turn dibaca ulang tiap loop.

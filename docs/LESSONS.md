@@ -88,3 +88,16 @@ Setiap insiden di bawah benar-benar terjadi saat membangun toolkit ini di FLOP T
 **Pelajaran.** (1) Gn tumbuh kuadratik terhadap panjang konteks, jadi satu prompt hampir penuh lebih efisien daripada percakapan yang tumbuh. (2) Escrow di atas kebutuhan tidak menambah voucher. (3) Close sebelum allowance (`Gn ≤ cap × blok berlalu`) gagal dengan `SettlementExceedsCalibrationCap`. (4) Pilih miner dengan kapasitas bebas dan `need ≤ 0,6 × maxDuration`.
 **Hasil skema (v10.1).** Semua poin di atas, untuk satu wallet. Bagian multi-wallet dari resep sengaja tidak diterapkan.
 
+
+
+## Temuan baru dari flop_farmOS (28 Des 2026)
+Sumber: https://github.com/frianowzki/flopinowzki, by **@frianowzki** (Attribution License). Ide-ide di bawah ditulis ulang di loop v10.4, bukan kode yang disalin.
+
+- **Batas settle per channel = snapshot × waktu.** Snapshot kapasitas miner (`capGflopsPerSec`) dicatat saat channel dibuka. Gn yang bisa di-settle paling banyak `snap × blok berlalu`, jadi sesi panjang harus muat dalam `snap × (maxDuration − 120) × 0,85`. Turn di luar itu dibayar ke escrow tapi tidak menjadi voucher.
+- **Voucher = min(escrow, Gn × 2e-8).** Escrow yang lebih besar dari Gn yang dipakai hanya mengunci saldo.
+- **Syarat refill 0,425 dihitung dari bagian miner**, sekitar 85% escrow. Escrow 0,5 terlalu tipis; pakai ≥ 0,52.
+- **Fee multiplier tinggi = rugi.** Dengan fee ~1,4 FLOP per tx, timeout channel 0,5 FLOP lebih mahal daripada yang dikembalikan. Tunggu sampai multiplier turun di bawah break-even tiap channel.
+- **flop-miner-doctor** (`/api/miners`, `/api/agent?agent=`, `/api/network`) memberi `freeSlots`, `healthTag`, `channelCeilingGn`, dan audit agent (spend gate, channel macet, break-even multiplier).
+- **Bug SDK:** `rt.info(...)` pada long session perlu `enclaveKey` dari channel yang dibuka; tanpa itu hasilnya 421.
+- **Faucet:** pertahankan nonce yang sama saat 503 atau `faucet_busy`, ganti nonce setelah 409 atau `transfer_failed`. Satu signer per wallet. Sekitar 3 grant per IP per hari.
+- **RPC:** error UnknownBlock/4003 biasanya node publik yang tertinggal. Ganti ke RPC cadangan (`LOOP_RPC_FALLBACK`).

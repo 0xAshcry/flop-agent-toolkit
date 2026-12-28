@@ -33,7 +33,7 @@ RPC milik sendiri (`--rpc-methods safe`) jauh lebih stabil untuk sesi panjang. K
 | Variabel | Bawaan | Arti |
 |---|---|---|
 | `ESCROW_FRAC` | `0.33` | Escrow per sesi ≈ porsi ini dari saldo free |
-| `ESCROW_MIN` | `0.5` | Lantai mutlak. Minimal 0,5 supaya settle dihitung faucet. |
+| `ESCROW_MIN` | `0.52` | Lantai mutlak. v10.4: 0,52 karena miner menerima ±85%, dan refill butuh ≥ 0,425 dibayar ke miner. |
 | `ESCROW_MAX` | `6` | Batas atas per sesi. Data: escrow 6 lebih murah per voucher daripada 2, dan kerugian saat gagal lebih kecil daripada 10. |
 | `RESERVE` | `0.8` | Cadangan minimal untuk biaya buka dan refund, **per sesi yang sedang jalan** (v7) |
 | `FLOOR_MID` | `1.5` | Lantai escrow di mode fee `mid` |
@@ -92,8 +92,9 @@ Fee buka channel diukur dari sesi sebelumnya (saldo turun dikurangi escrow) dan 
 | `SESSION_TURNS` | `1` | v10: jumlah turn per channel. `>1` memakai `LongSession` SDK (satu fee open untuk semua turn, Gn tumbuh per turn). Disarankan `4`. |
 | `LONG_PROMPT` | `same` | v10.1: `same` = prompt penuh yang sama tiap turn; `chat` = pertanyaan lanjutan |
 | `LONG_PROMPT_CHARS` | `110000` | Panjang prompt mode `same` (≈ chars/3,6 token). Jaga di bawah batas konteks model (Qwen3-14B 40.960 token). |
-| `LONG_ESCROW` / `LONG_ESCROW_MAX` | `0.5` / `1` | Escrow mode long; miner dengan minimum offer di atas MAX dilewati |
-| `HAUL_MODE` | `short` | v10.3: `long` = long-haul. Jumlah turn per sesi direncanakan per offer: `min(maxTurns offer, max_turns, yang bisa dibiayai saldo)`. Bisa juga lewat `~/.flop-agent/haul.json` (`"mode": "long"`). Ganti mode perlu restart. |
+| `LONG_ESCROW` / `LONG_ESCROW_MAX` | `0.52` / `1` | Escrow mode long; miner dengan minimum offer di atas MAX dilewati |
+| `FLOP_DOCTOR_URL` | `https://flop-miner-doctor.vercel.app` | v10.4: feed publik flop-miner-doctor (ide dari flop_farmOS by @frianowzki). Dipakai untuk melewati miner penuh, ranking OPTIMAL/READY, batas turn dari `channelCeilingGn`, dan audit agent (refill gate, channel macet). `""` = mati. |
+| `HAUL_MODE` | `short` | v10.4: `volume` = 12–48 turn (profil `volume` di haul.json). v10.3: `long` = long-haul. Jumlah turn per sesi direncanakan per offer: `min(maxTurns offer, max_turns, yang bisa dibiayai saldo)`. Bisa juga lewat `~/.flop-agent/haul.json` (`"mode": "long"`). Ganti mode perlu restart. |
 | `HAUL_MIN_TURNS` / `HAUL_MAX_TURNS` | `20` / `400` | Offer yang hanya muat di bawah min dilewati; max maksimal 1024. Dibaca ulang tiap loop dari `haul.json` (`long.min_turns`, `long.max_turns`). |
 | `HAUL_ESCROW_CAP` | `10` | Escrow maksimum per sesi long-haul. Escrow = `turns × Gn/turn × 2e-8 × 1,05` (voucher + 5%), minimal `LONG_ESCROW` dan `minEscrow × 1,05`. |
 | `HAUL_SEC_PER_TURN` | `20` | Perkiraan detik per turn, untuk jendela channel dan timeout (`turns × detik + 1800`, jendela maks 4 jam). |

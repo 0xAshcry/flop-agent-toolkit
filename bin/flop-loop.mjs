@@ -45,7 +45,7 @@ import { readFileSync, writeFileSync, appendFileSync, existsSync, unlinkSync, re
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { homedir } from "node:os";
 
-const VERSION = "v10.3";
+const VERSION = "v10.4";
 const HOME = homedir();
 const AGENT_DIR = process.env.FLOP_AGENT_DIR || `${HOME}/.flop-agent`;
 // ---------- settings ----------
@@ -63,7 +63,7 @@ const KEYSTORE = E("LOOP_KEYSTORE", `${AGENT_DIR}/agent-hot.json`);
 const PARALLEL = Math.max(1, Number(E("PARALLEL", "2")));           // sessions running at the same time
 const STAGGER_S = Number(E("STAGGER_S", "60"));                     // min gap between two session starts
 const OPEN_HOLD_S = Number(E("OPEN_HOLD_S", "30"));                 // after a start, no other tx from this wallet for this long
-const ESCROW_MIN = Number(E("ESCROW_MIN", "0.5"));      // absolute floor: >= 0.5 so a settle counts for the faucet refill
+const ESCROW_MIN = Number(E("ESCROW_MIN", "0.52"));     // v10.4: 0.52 (not 0.5) so a settle pays the miner >= 0.425 and the refill gate opens
 const ESCROW_MAX = Number(E("ESCROW_MAX", "6"));        // hard cap per session (preset data: 6 is cheaper per voucher than 2, and a failure costs less than 10)
 const RESERVE = Number(E("RESERVE", "0.8"));            // minimum kept free for open fee + a possible refund fee
 const STOP_PCT = Number(E("STOP_PCT", "0"));            // optional extra pause at or below this % of the last high (0 = off)
@@ -77,10 +77,12 @@ const HAUL_FILE = E("HAUL_FILE", `${AGENT_DIR}/haul.json`);
 function haul() {
   let f = {};
   try { f = JSON.parse(readFileSync(HAUL_FILE, "utf8")); } catch {}
-  const l = f.long || {};
+  // v10.4: mode "volume" = shorter long-haul sessions (profile from flop_farmOS by @frianowzki): more settles, smaller risk each
+  const mode = String(f.mode || E("HAUL_MODE", "short")).toLowerCase();
+  const l = (mode === "volume" ? (f.volume || { min_turns: 12, max_turns: 48 }) : f.long) || {};
   const num = (v, d) => (Number.isFinite(Number(v)) && v !== "" && v != null ? Number(v) : Number(d));
   return {
-    on: String(f.mode || E("HAUL_MODE", "short")).toLowerCase() === "long",
+    on: mode === "long" || mode === "volume", mode,
     min: Math.max(2, num(l.min_turns, E("HAUL_MIN_TURNS", "20"))),
     max: Math.min(1024, Math.max(2, num(l.max_turns, E("HAUL_MAX_TURNS", "400")))),
     secPerTurn: Math.max(3, num(l.sec_per_turn, E("HAUL_SEC_PER_TURN", "20"))),
@@ -132,6 +134,9 @@ const REFUND_BATCH = Math.max(1, Number(E("REFUND_BATCH", "16")));   // refunds 
 const VIA = E("SESSION_VIA", "offer");                   // v10.2: offer (stop if no signed offer fits) · auto (may fall back to a costly forced open) · force
 const INDEXER = E("FLOP_INDEXER_URL", "https://mailbox.testnet.flop.network");   // official signed-offer indexer
 const TRACKER_URL = E("TRACKER_URL", "https://flop.trackingport.com/api/miners"); // public settle tracker ("" = off)
+// v10.4: flop-miner-doctor (public, read-only): per-miner healthTag / freeSlots / channelCeilingGn and an agent audit
+// (stuck channels, refill spend gate). Idea from flop_farmOS by @frianowzki. "" = off.
+const DOCTOR_URL = E("FLOP_DOCTOR_URL", "https://flop-miner-doctor.vercel.app").replace(/\/$/, "");
 const TRACK_MIN_RATE = Number(E("TRACK_MIN_RATE", "0.7"));   // tracker 24 h success rate that counts as "good"
 const TRACK_BAD_RATE = Number(E("TRACK_BAD_RATE", "0.4"));   // below this (with enough opens) an untested miner is skipped
 const NO_THINK = E("NO_THINK", "1") !== "0";   // v9.2: on again — long thinking pushed sessions past the timeout
@@ -163,7 +168,7 @@ const CLAIM_NOW = `${AGENT_DIR}/claim-now`;  // tells the faucet bot: spend coll
 // context length, so one full prompt beats a slowly growing chat); LONG_PROMPT=chat → v10 follow-up questions.
 const LONG_PROMPT = E("LONG_PROMPT", "same");
 const LONG_PROMPT_CHARS = Number(E("LONG_PROMPT_CHARS", "110000"));   // ≈ 30–35K tokens of document; Qwen3-14B holds 40,960
-const LONG_ESCROW = Number(E("LONG_ESCROW", "0.5"));          // voucher = min(escrow, Gn × 2e-8) ≈ 0.15 → 0.5 is enough
+const LONG_ESCROW = Number(E("LONG_ESCROW", "0.52"));         // v10.4: 0.52 — a 0.48 settle paid 0.408 and the faucet answered 403 agent_spend_missing
 const LONG_ESCROW_MAX = Number(E("LONG_ESCROW_MAX", "1"));    // skip miners whose offer asks more
 const LONG_TIMEOUT = Number(E("LONG_TIMEOUT", "2400"));       // whole long session incl. the allowance wait before close
 const SAME = TURNS > 1 && LONG_PROMPT === "same";
@@ -367,6 +372,18 @@ if (LONG_WORKER) {
       ...(job.indexer ? { indexerUrl: job.indexer } : {}), walletEvidence: true,
     });
     const messages = [{ role: "user", content: job.prompt }];
+    // v10.4 (idea from flop_farmOS by @frianowzki): the chain settles at most snapshot × elapsed blocks, with the
+    // snapshot written at open. After turn 1 read it and fit the turn count; later, keep enough blocks to close.
+    const chanInfo = async (chId) => {
+      try {
+        const cs = await capi.query.computeChannel.channelCalibrationSnapshots(chId);
+        const snap = cs?.isSome ? Number(cs.unwrap().toJSON()?.capGflopsPerSec || 0) : 0;
+        const raw = await capi.query.computeChannel.channels(chId);
+        const c = (raw?.isSome ? raw.unwrap().toJSON() : raw?.toJSON?.()) || {};
+        return { snap, openedAt: Number(c.openedAt ?? c.opened_at ?? 0), maxDur: Number(c.sla?.maxDuration ?? c.maxDuration ?? c.max_duration ?? 0) };
+      } catch { return null; }
+    };
+    let gate = null, gateCh = null, lastHead = 0, lastTurnAt = 0; const turnBlocks = [];
     for (let i = 0; i < job.turns; i++) {
       const env = { version: cc.CHAT_TURN_VERSION, model: entry.id, messages: messages.slice(), max_tokens: job.maxTokens, temperature: 0.7 };
       let r;
@@ -385,6 +402,32 @@ if (LONG_WORKER) {
       turnsDone++;
       result.channel = r.channelId;
       console.error(`turn ${i + 1}/${job.turns}: Gn ${r.receipt.gN}, ${r.receipt.completionTokens ?? "?"} tokens`);
+      if (job.haulMin && r.channelId && i + 1 < job.turns) {
+        try {
+          if (r.channelId !== gateCh) { gateCh = r.channelId; gate = await chanInfo(r.channelId); lastHead = 0; turnBlocks.length = 0;
+            const perTurnGn = Number(gnTotal.v) / turnsDone;
+            if (gate?.snap > 0 && gate.maxDur > 150 && perTurnGn > 0) {
+              const budget = Math.floor(gate.snap * (gate.maxDur - 120) * 0.85);
+              const fit = Math.floor(budget / perTurnGn);
+              console.error(`turn ${i + 1}/${job.turns}: snapshot gate snap ${gate.snap}, budget ${(budget / 1e6).toFixed(1)}M Gn, ${(perTurnGn / 1e6).toFixed(2)}M/turn → fits ${fit} turns`);
+              if (fit >= turnsDone && fit < job.turns) { console.error(`turn ${i + 1}/${job.turns}: auto turns ${job.turns} -> ${Math.max(turnsDone, fit)} (snapshot gate)`); job.turns = Math.max(turnsDone, fit); }
+            }
+          }
+          if (gate?.openedAt && gate.maxDur && (i + 1) % 5 === 0) {
+            const hd = Number((await capi.rpc.chain.getHeader()).number.toString());
+            if (lastHead) turnBlocks.push(Math.max(1, (hd - lastHead) / Math.max(1, (i + 1) - lastTurnAt)));
+            lastHead = hd; lastTurnAt = i + 1;
+            if (turnBlocks.length >= 2) {
+              const blk = turnBlocks.slice().sort((a, b) => a - b)[Math.floor(turnBlocks.length / 2)];
+              const perTurn = blk + (gate.snap > 0 ? (Number(gnTotal.v) / turnsDone) / gate.snap : 0);
+              const left = gate.openedAt + gate.maxDur - hd;
+              const afford = Math.floor((left - 40) / perTurn);
+              if (afford <= 0) { console.error(`turn ${i + 1}/${job.turns}: adaptive stop (left ${left} blocks)`); job.turns = i + 1; }
+              else if (i + 1 + afford < job.turns) { console.error(`turn ${i + 1}/${job.turns}: auto turns ${job.turns} -> ${i + 1 + afford} (adaptive, left ${left} blocks)`); job.turns = i + 1 + afford; }
+            }
+          }
+        } catch (e) { console.error(`turn ${i + 1}/${job.turns}: gate check skipped (${String(e.message || e).slice(0, 60)})`); }
+      }
       if (!job.same && i + 1 < job.turns) messages.push({ role: "assistant", content: text }, { role: "user", content: job.followups[i % job.followups.length] });
     }
     const rep = await session.close(); session = null;
@@ -662,6 +705,36 @@ async function refunder() {
 
 // ---------- public settle tracker ----------
 let tracker = { at: 0, map: new Map() };
+// ---------- flop-miner-doctor (v10.4) ----------
+let doctorCache = { t: 0, map: new Map() };
+async function doctorMiners() {
+  if (!DOCTOR_URL) return doctorCache.map;
+  if (Date.now() - doctorCache.t < 600e3) return doctorCache.map;
+  try {
+    const j = await (await fetch(`${DOCTOR_URL}/api/miners`, { headers: { "user-agent": "flop-loop" }, signal: AbortSignal.timeout(15000) })).json();
+    const map = new Map();
+    for (const m of (Array.isArray(j?.miners) ? j.miners : [])) if (m?.address) map.set(m.address, m);
+    doctorCache = { t: Date.now(), map };
+  } catch (e) { doctorCache.t = Date.now() - 480e3; logEvery("doctor-err", 3600, `doctor feed unavailable (${e.message}) — ranking without it`); }
+  return doctorCache.map;
+}
+const docRank = (d) => (!d ? 0 : d.healthTag === "OPTIMAL" ? 2 : d.healthTag === "READY" ? 1 : -1);
+// agent audit: log the refill-gate state and queue channels the doctor sees as recoverable
+async function doctorAgent(st) {
+  if (!DOCTOR_URL) return;
+  try {
+    const j = await (await fetch(`${DOCTOR_URL}/api/agent?agent=${ME}`, { headers: { "user-agent": "flop-loop" }, signal: AbortSignal.timeout(20000) })).json();
+    const a = j?.agent || {}, g = a.spendGate || {};
+    if (g.thresholdFlop != null) log(`doctor: verdict ${j.verdict || "?"} · vouchers ${Number(a.agentVouchers || 0).toFixed(2)} · locked ${Number(a.totalLockedEscrowFlop || 0).toFixed(2)} FLOP in ${(a.channels || []).length} open channel(s) · refill gate ${g.likelyUnlocked ? "open" : `closed (short ${Number(g.shortfallFlop || 0).toFixed(3)}, use escrow ≥ ${g.recommendedEscrowFlop})`}`);
+    let added = 0;
+    for (const c of (a.channels || [])) {
+      const id = c?.channelId;
+      if (id && c.isRecoverable && !st.pending.includes(id)) { st.pending.push(id); added++; }
+    }
+    if (added) { saveState(st); log(`doctor: ${added} recoverable channel(s) added to the refund queue (timed out when the fee makes it worth it)`); }
+  } catch (e) { logEvery("doctor-agent-err", 3600, `doctor agent audit unavailable (${e.message})`); }
+}
+
 async function trackerData() {
   if (!TRACKER_URL) return tracker.map;
   if (Date.now() - tracker.at < 300e3) return tracker.map;
@@ -711,8 +784,12 @@ async function pickOffer(st, plan, busy) {
     return escrow > Math.min(plan.maxEscrow, H.escrowCap) ? null : { escrow, turns };
   };
   const turnsOf = new Map();
+  const doc = await doctorMiners();
+  // v10.4: a channel cannot settle more Gn than the miner's snapshot allows (snapshot × window); the doctor publishes it
+  const ceilTurns = (m) => { const d = doc.get(m); return d?.channelCeilingGn > 0 ? Math.floor((d.channelCeilingGn * 0.85) / gnT) : 0; };
+  const minPos = (...xs) => { const v = xs.filter((x) => x > 0); return v.length ? Math.min(...v) : 0; };
   const escrowFor = (m, minE, maxTurns = 0) => {
-    if (haulOn) { const hp = haulPlan(minE, maxTurns); if (!hp) return Infinity; turnsOf.set(m, hp.turns); return hp.escrow; }
+    if (haulOn) { const hp = haulPlan(minE, minPos(maxTurns, ceilTurns(m), Number(doc.get(m)?.maxTurns || 0))); if (!hp) return Infinity; turnsOf.set(m, hp.turns); return hp.escrow; }
     if (TURNS > 1) return minE > LONG_ESCROW_MAX ? Infinity : Math.max(LONG_ESCROW, Math.ceil(minE * 100) / 100);
     const x = stat(st, m);
     const base = proven(x) ? plan.escrow : Math.min(plan.escrow, Math.max(plan.floor, PROBE_ESCROW || 0));
@@ -728,6 +805,7 @@ async function pickOffer(st, plan, busy) {
     // "ready + queue empty": routable, capacity fits and at least one free slot
     if (!o.capacity_fits || o.routable === false || !o.endpoint || !o.model_slug) continue;
     if (o.capacity_free_slots != null && Number(o.capacity_free_slots) <= 0) continue;
+    if (doc.get(miner)?.freeSlots === 0) continue;   // v10.4: doctor sees no free slot
     const minE = Number(BigInt(o.offer.minEscrow) * 10000n / UNIT) / 1e4;
     const escrow = escrowFor(miner, minE, Number(o.offer?.maxTurns ?? o.max_turns ?? 0));
     if (escrow > plan.maxEscrow || escrow > (haulOn ? H.escrowCap : ESCROW_MAX)) continue;
@@ -752,6 +830,7 @@ async function pickOffer(st, plan, busy) {
   cands.sort((a, b) =>
     proven(b.x) - proven(a.x)                                     // proven miners first …
     || (proven(a.x) && proven(b.x) ? rate(b.x) - rate(a.x) || b.x.ok - a.x.ok : 0)   // … best record first
+    || docRank(doc.get(b.miner)) - docRank(doc.get(a.miner))     // v10.4: doctor OPTIMAL > READY > unknown
     || trackGood(b.t) - trackGood(a.t)                            // then miners the tracker shows settling now …
     || (trackGood(a.t) && trackGood(b.t) ? b.t.rate - a.t.rate || b.t.settled1h - a.t.settled1h : 0)   // … best tracked first
     || (a.x.fail > 0) - (b.x.fail > 0)                            // then never-failed before failed-once
@@ -790,7 +869,7 @@ function runSession(o, prompt, tag) {
       let out = "";
       p.stdout.on("data", (d) => { out += d; });
       // long-haul: log turn 1, every 25th, the last and any auto-trim (hundreds of turns would flood the log)
-      const showTurn = (l) => { const m = l.match(/^turn (\d+)\/(\d+)/); if (!m) return false; const i = Number(m[1]), n = Number(m[2]); return turns <= 12 || i <= 1 || i === n || i % 25 === 0 || /auto turns|retry/.test(l); };
+      const showTurn = (l) => { const m = l.match(/^turn (\d+)\/(\d+)/); if (!m) return false; const i = Number(m[1]), n = Number(m[2]); return turns <= 12 || i <= 1 || i === n || i % 25 === 0 || /auto turns|retry|snapshot gate|adaptive/.test(l); };
       p.stderr.on("data", (d) => { const t = String(d); if (/^turn \d/m.test(t)) { const ls = t.trim().split("\n").filter(showTurn); if (ls.length) log(`${tag} ${ls.join(" · ")}`); } else out += t; });
       let timedOut = false;
       const limit = (haulOn ? Math.max(LONG_TIMEOUT, runS + 600) : Math.max(LONG_TIMEOUT, SESSION_TIMEOUT + TURNS * 180)) * 1000;
@@ -1043,12 +1122,14 @@ if (scanFrom) {
 st.inflight = [];
 saveState(st);
 log(`start ${VERSION} — wallet ${ME}, faucet ${FAUCET}, via ${VIA}${VIA !== "force" ? ` (offers: ${INDEXER})` : ""}, tracker ${TRACKER_URL ? "on" : "off"}, refund batch ${REFUND_BATCH}, ${PARALLEL} parallel (≥${STAGGER_S}s apart, one per miner), models ${MODEL_ONLY.length ? `only ${MODEL_ONLY.join(", ")}` : MODEL_RANK.join(" > ") || "any"}, escrow ≈${Math.round(ESCROW_FRAC * 100)}% of balance (floor ${ESCROW_MIN}/${FLOOR_MID}/${FLOOR_HIGH} by fee mode, cap ${ESCROW_MAX}), reserve ≥${RESERVE} per session, max fee ${MAX_FEE_MULT}x, session timeout ${SESSION_TIMEOUT}s, ${MAX_CLAIMS_24H} refills/24h`);
-log(`v10.3: ${TURNS > 1 && HAUL_AT_START ? (() => { const H = haul(), g = gnTurn(CONTEXT.maxChars / CHARS_PER_TOKEN + Number(MAX_TOKENS)); return `LONG-HAUL ${H.min}–${H.max} turns per session (≈${(g / 1e6).toFixed(2)}M Gn/turn → ${(g * 2e-8).toFixed(3)} voucher/turn), escrow = Gn × 2e-8 × 1.05 (cap ${H.escrowCap}), ${H.secPerTurn}s/turn · config ${existsSync(HAUL_FILE) ? HAUL_FILE : "env"} · `; })() : ""}${TURNS > 1 ? `${TURNS}-turn long sessions (one channel each, ${SAME ? `same ~${Math.round(CONTEXT.maxChars / CHARS_PER_TOKEN / 1000)}K-token prompt every turn ≈ ${(TURNS * gnTurn(CONTEXT.maxChars / CHARS_PER_TOKEN + Number(MAX_TOKENS)) / 1e6).toFixed(1)}M Gn` : "chat follow-ups"}, escrow ${LONG_ESCROW}–${LONG_ESCROW_MAX}, timeout ${LONG_TIMEOUT}s)` : "single-turn sessions"}, ${TASKS.length} tasks${process.env.LOOP_PROMPTS_FILE ? " (own file)" : ""} + context ${CONTEXT.source} (${CONTEXT.chunks.length} excerpt(s), ≤${CONTEXT.maxChars || 0} chars), max ${MAX_TOKENS} output tokens (floor ${MIN_TOKENS}), Gn cap/session ${GN_CAP_SESSION || "off"}, /no_think ${NO_THINK ? "on" : "off"}, escrow mode ${ESCROW_MODE} (faucet rule seen: ${st.faucetRule || "escrow"})`);
+log(`v10.4: ${TURNS > 1 && HAUL_AT_START ? (() => { const H = haul(), g = gnTurn(CONTEXT.maxChars / CHARS_PER_TOKEN + Number(MAX_TOKENS)); return `LONG-HAUL ${H.min}–${H.max} turns per session (≈${(g / 1e6).toFixed(2)}M Gn/turn → ${(g * 2e-8).toFixed(3)} voucher/turn), escrow = Gn × 2e-8 × 1.05 (cap ${H.escrowCap}), ${H.secPerTurn}s/turn · config ${existsSync(HAUL_FILE) ? HAUL_FILE : "env"} · `; })() : ""}${TURNS > 1 ? `${TURNS}-turn long sessions (one channel each, ${SAME ? `same ~${Math.round(CONTEXT.maxChars / CHARS_PER_TOKEN / 1000)}K-token prompt every turn ≈ ${(TURNS * gnTurn(CONTEXT.maxChars / CHARS_PER_TOKEN + Number(MAX_TOKENS)) / 1e6).toFixed(1)}M Gn` : "chat follow-ups"}, escrow ${LONG_ESCROW}–${LONG_ESCROW_MAX}, timeout ${LONG_TIMEOUT}s)` : "single-turn sessions"}, ${TASKS.length} tasks${process.env.LOOP_PROMPTS_FILE ? " (own file)" : ""} + context ${CONTEXT.source} (${CONTEXT.chunks.length} excerpt(s), ≤${CONTEXT.maxChars || 0} chars), max ${MAX_TOKENS} output tokens (floor ${MIN_TOKENS}), Gn cap/session ${GN_CAP_SESSION || "off"}, /no_think ${NO_THINK ? "on" : "off"}, escrow mode ${ESCROW_MODE} (faucet rule seen: ${st.faucetRule || "escrow"})`);
 try {   // v10.2: warn when the flop CLI differs from the tested one (a CLI update can change --via or the JSON output)
   const cliV = (execSync("flop --version 2>/dev/null", { shell: "/bin/zsh" }).toString().match(/\d+\.\d+\.\d+/) || [])[0];
   if (cliV && cliV !== TESTED_CLI) log(`note: flop CLI ${cliV} differs from the tested ${TESTED_CLI} — if sessions fail oddly: npm i -g @flop-labs/cli@${TESTED_CLI}`);
 } catch {}
 if (existsSync(DRAIN_FILE)) { try { unlinkSync(DRAIN_FILE); } catch {} log("drain: removed a leftover drain file from the last run"); }
+await doctorAgent(st);
+let lastDoctor = Date.now();
 if (st.pending.length) log(`refund queue: ${st.pending.length} channel(s) — handled in the background`);
 
 if (FAUCET === "builtin") {
@@ -1095,6 +1176,7 @@ for (;;) {
     }
     if (running.size >= PARALLEL) { await sleep(5); continue; }
     if (Date.now() - lastStart < STAGGER_S * 1000) { await sleep(5); continue; }
+    if (Date.now() - lastDoctor > 1800e3) { lastDoctor = Date.now(); await doctorAgent(st); }
     // fee gate (running sessions just continue)
     const mult = await feeMultiplier();
     if (mult != null && mult > MAX_FEE_MULT) {
