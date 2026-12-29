@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.5.4.1 — 2026-12-29 (loop v10.4.1)
+Perbaikan deadlock saldo kecil.
+- Channel di antrean refund tidak lagi menahan cadangan 0,8 FLOP per channel. Refund hanya dikirim kalau hasilnya lebih besar dari fee, jadi tidak perlu cadangan. Di v10.4, audit doctor yang memasukkan banyak channel ke antrean membuat loop tidak pernah bisa membuka sesi.
+- Kalau faucet menjawab `agent_spend_missing`, loop berhenti menunggu refill begitu satu sesi terjangkau. Sebelumnya loop menunggu refill yang tidak akan datang.
+- Batch refund diperkecil otomatis kalau saldo tidak cukup untuk fee seluruh batch.
+- Refund channel dari audit doctor tidak lagi salah dihitung sebagai refill faucet.
+- Diperiksa dengan `node --check` dan simulasi hitungan; belum diuji di chain.
+
 ## 1.5.4 — 2026-12-28 (loop v10.4)
 Mengadaptasi temuan baru dari flop_farmOS (https://github.com/frianowzki/flopinowzki, by @frianowzki) dan preset Long-Haul, tetap satu wallet. Ide-idenya ditulis ulang, bukan kode yang disalin.
 - **Snapshot gate setelah turn 1.** Chain hanya mau men-settle `snapshot × blok berlalu`. Snapshot ditulis saat channel dibuka (`computeChannel.channelCalibrationSnapshots`). Worker membacanya setelah turn pertama, lalu menghitung `budgetGn = snap × (maxDuration − 120) × 0,85` dan memangkas jumlah turn supaya muat (`auto turns N -> M (snapshot gate)`).

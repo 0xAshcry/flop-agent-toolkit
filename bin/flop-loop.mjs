@@ -45,7 +45,7 @@ import { readFileSync, writeFileSync, appendFileSync, existsSync, unlinkSync, re
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { homedir } from "node:os";
 
-const VERSION = "v10.4";
+const VERSION = "v10.4.1";
 const HOME = homedir();
 const AGENT_DIR = process.env.FLOP_AGENT_DIR || `${HOME}/.flop-agent`;
 // ---------- settings ----------
@@ -657,6 +657,11 @@ async function refundDue(due) {
   }
   if (worth.length !== pick.length) { pick = worth; tx = build(pick); fee = toF((await tx.paymentInfo(pair)).partialFee.toString()); }
   const free = await freeBal();
+  while (free < fee * 1.1 && pick.length > 1) {   // v10.4.1: the batch is too expensive for this balance → smaller batch
+    pick = pick.slice(0, Math.max(1, Math.min(pick.length - 1, Math.floor(free / 1.1 / (fee / pick.length)))));
+    tx = build(pick); fee = toF((await tx.paymentInfo(pair)).partialFee.toString());
+  }
+  if (pick.length === 1 && pick[0].method !== "finalize" && pick[0].esc < fee * 1.25) return;   // alone it no longer pays off
   if (free < fee * 1.1) {
     if (!refundInfo._noticed || Date.now() - refundInfo._noticed > 1800e3) {
       refundInfo._noticed = Date.now();
@@ -674,7 +679,7 @@ async function refundDue(due) {
         const x = stat(st, meta.miner); x.fail = Math.max(0, x.fail - 1); if (!x.fail) x.lastFail = 0;
         countSettle(st, meta.miner, meta.escrow);
         log(`LATE SETTLED ✅ ${meta.escrow} FLOP to ${meta.miner.slice(0, 8)}… (finalized after the challenge window) [${minerTag(st, meta.miner)}] — total spent by this loop ${st.spent.toFixed(2)}`);
-      } else if (st.lowSince != null && meta) st.lowSince += meta.escrow;   // escrow back: not a faucet refill
+      } else if (d.method !== "finalize" && st.lowSince != null) st.lowSince += meta?.escrow ?? d.esc;   // escrow back: not a faucet refill
       if (st.pendingMeta) delete st.pendingMeta[d.id];
       st.pending = st.pending.filter((x) => x !== d.id); delete refundInfo[d.id];
     }
@@ -1057,7 +1062,7 @@ async function faucetLane() {
       const text = `${res.status ?? ""} ${res.reason ?? ""} ${res.code ?? ""} ${res.message ?? ""} ${raw.slice(-400)}`;
       const after = Number((text.match(/retry after (\d+) ?s/i) || [])[1] || 0);
       if (res.ok === true || Number(res.status) === 200 || /\bCLAIMED\b|granted|"ok":\s*true/i.test(raw)) {
-        f.state = "claimed"; f.claimedAt = Date.now(); delete f.nextAt; saveState(st);
+        f.state = "claimed"; f.claimedAt = Date.now(); delete f.nextAt; delete f.needSpend; saveState(st);
         log(`faucet: CLAIMED ✅ (nonce ${f.nonce}) — waiting for the refill to land, the agent resumes on its own`);
       } else if (/not forwarded|faucet[_ ]busy|capacity full|before any claim was sent|aborted due to timeout/i.test(text)) {
         f.nextAt = Date.now() + Math.max(after, jitter(FAUCET_BUSY_S)) * 1000; saveState(st);
@@ -1079,11 +1084,11 @@ async function faucetLane() {
         f.nextAt = Date.now() + Math.max(after, 1800) * 1000; saveState(st);
         log(`faucet: limited (${text.trim().slice(0, 160)}) — next try ${new Date(f.nextAt).toISOString().slice(11, 16)} UTC`);
       } else if (/spend|not eligible|minimum spend|403/i.test(text)) {
-        f.nextAt = Date.now() + 1800e3; saveState(st);
+        f.nextAt = Date.now() + 1800e3; f.needSpend = /agent_spend_missing|minimum spend/i.test(text); saveState(st);
         log(`faucet: not eligible yet (${text.trim().slice(0, 160)}) — next try in 30 min`);
       } else {
         // anything else (no JSON, network cut, OUTCOME_UNKNOWN): the claim may have gone through — same nonce later
-        f.nextAt = Date.now() + FAUCET_UNKNOWN_S * 1000; saveState(st);
+        f.nextAt = Date.now() + FAUCET_UNKNOWN_S * 1000; delete f.needSpend; saveState(st);
         log(`faucet: outcome unknown (${text.trim().slice(0, 160) || "no answer"}) — reconciling with the same nonce in ${Math.round(FAUCET_UNKNOWN_S / 60)} min`);
       }
     } catch (e) { log(`faucet: ${e.message || e} — retry in 2 min`); await sleep(120); continue; }
@@ -1122,7 +1127,7 @@ if (scanFrom) {
 st.inflight = [];
 saveState(st);
 log(`start ${VERSION} — wallet ${ME}, faucet ${FAUCET}, via ${VIA}${VIA !== "force" ? ` (offers: ${INDEXER})` : ""}, tracker ${TRACKER_URL ? "on" : "off"}, refund batch ${REFUND_BATCH}, ${PARALLEL} parallel (≥${STAGGER_S}s apart, one per miner), models ${MODEL_ONLY.length ? `only ${MODEL_ONLY.join(", ")}` : MODEL_RANK.join(" > ") || "any"}, escrow ≈${Math.round(ESCROW_FRAC * 100)}% of balance (floor ${ESCROW_MIN}/${FLOOR_MID}/${FLOOR_HIGH} by fee mode, cap ${ESCROW_MAX}), reserve ≥${RESERVE} per session, max fee ${MAX_FEE_MULT}x, session timeout ${SESSION_TIMEOUT}s, ${MAX_CLAIMS_24H} refills/24h`);
-log(`v10.4: ${TURNS > 1 && HAUL_AT_START ? (() => { const H = haul(), g = gnTurn(CONTEXT.maxChars / CHARS_PER_TOKEN + Number(MAX_TOKENS)); return `LONG-HAUL ${H.min}–${H.max} turns per session (≈${(g / 1e6).toFixed(2)}M Gn/turn → ${(g * 2e-8).toFixed(3)} voucher/turn), escrow = Gn × 2e-8 × 1.05 (cap ${H.escrowCap}), ${H.secPerTurn}s/turn · config ${existsSync(HAUL_FILE) ? HAUL_FILE : "env"} · `; })() : ""}${TURNS > 1 ? `${TURNS}-turn long sessions (one channel each, ${SAME ? `same ~${Math.round(CONTEXT.maxChars / CHARS_PER_TOKEN / 1000)}K-token prompt every turn ≈ ${(TURNS * gnTurn(CONTEXT.maxChars / CHARS_PER_TOKEN + Number(MAX_TOKENS)) / 1e6).toFixed(1)}M Gn` : "chat follow-ups"}, escrow ${LONG_ESCROW}–${LONG_ESCROW_MAX}, timeout ${LONG_TIMEOUT}s)` : "single-turn sessions"}, ${TASKS.length} tasks${process.env.LOOP_PROMPTS_FILE ? " (own file)" : ""} + context ${CONTEXT.source} (${CONTEXT.chunks.length} excerpt(s), ≤${CONTEXT.maxChars || 0} chars), max ${MAX_TOKENS} output tokens (floor ${MIN_TOKENS}), Gn cap/session ${GN_CAP_SESSION || "off"}, /no_think ${NO_THINK ? "on" : "off"}, escrow mode ${ESCROW_MODE} (faucet rule seen: ${st.faucetRule || "escrow"})`);
+log(`v10.4.1: ${TURNS > 1 && HAUL_AT_START ? (() => { const H = haul(), g = gnTurn(CONTEXT.maxChars / CHARS_PER_TOKEN + Number(MAX_TOKENS)); return `LONG-HAUL ${H.min}–${H.max} turns per session (≈${(g / 1e6).toFixed(2)}M Gn/turn → ${(g * 2e-8).toFixed(3)} voucher/turn), escrow = Gn × 2e-8 × 1.05 (cap ${H.escrowCap}), ${H.secPerTurn}s/turn · config ${existsSync(HAUL_FILE) ? HAUL_FILE : "env"} · `; })() : ""}${TURNS > 1 ? `${TURNS}-turn long sessions (one channel each, ${SAME ? `same ~${Math.round(CONTEXT.maxChars / CHARS_PER_TOKEN / 1000)}K-token prompt every turn ≈ ${(TURNS * gnTurn(CONTEXT.maxChars / CHARS_PER_TOKEN + Number(MAX_TOKENS)) / 1e6).toFixed(1)}M Gn` : "chat follow-ups"}, escrow ${LONG_ESCROW}–${LONG_ESCROW_MAX}, timeout ${LONG_TIMEOUT}s)` : "single-turn sessions"}, ${TASKS.length} tasks${process.env.LOOP_PROMPTS_FILE ? " (own file)" : ""} + context ${CONTEXT.source} (${CONTEXT.chunks.length} excerpt(s), ≤${CONTEXT.maxChars || 0} chars), max ${MAX_TOKENS} output tokens (floor ${MIN_TOKENS}), Gn cap/session ${GN_CAP_SESSION || "off"}, /no_think ${NO_THINK ? "on" : "off"}, escrow mode ${ESCROW_MODE} (faucet rule seen: ${st.faucetRule || "escrow"})`);
 try {   // v10.2: warn when the flop CLI differs from the tested one (a CLI update can change --via or the JSON output)
   const cliV = (execSync("flop --version 2>/dev/null", { shell: "/bin/zsh" }).toString().match(/\d+\.\d+\.\d+/) || [])[0];
   if (cliV && cliV !== TESTED_CLI) log(`note: flop CLI ${cliV} differs from the tested ${TESTED_CLI} — if sessions fail oddly: npm i -g @flop-labs/cli@${TESTED_CLI}`);
@@ -1193,7 +1198,7 @@ for (;;) {
     const refundFee = await refundFeeEst();
     const keepEach = Math.max(RESERVE, REFUND_KEEP_X * refundFee);
     const reserveFor = () => keepEach;
-    const held = keepEach * (running.size + st.pending.length);
+    const held = keepEach * running.size;   // v10.4.1: queued refunds pay for themselves; reserving for them locked the wallet
     const avail = free - held;
     const target0 = minMode ? floor : Math.min(ESCROW_MAX, Math.max(floor, Math.round(free * ESCROW_FRAC * 100) / 100));
     // v10.3: in long-haul the offer picker sizes the escrow (up to the balance and HAUL escrow cap)
@@ -1203,6 +1208,12 @@ for (;;) {
     const escrowPlan = Math.min(target, affordMax);
     const spentSince = st.spentSinceClaim || 0;
     const cantAfford = escrowPlan < floor;
+    // v10.4.1: the faucet wants a paid session first (403 agent_spend_missing) — waiting for a refill would never end
+    const mustSpend = (st.faucet?.needSpend || (st.grants || []).length > 0) && st.faucet?.state !== "claimed" && spentSince * MINER_SHARE < REFILL_MIN_PAID;
+    if (st.lowSince != null && mustSpend && !cantAfford) {
+      st.lowSince = null; saveState(st);
+      log(`resuming without a refill: the faucet needs ≥ ${REFILL_MIN_PAID} FLOP paid to a miner first, and one session is affordable now (max escrow ${affordMax})`);
+    }
     if (running.size > 0 && (cantAfford || st.lowSince != null)) { await sleep(15); continue; }   // let running sessions finish first
     // refunds still queued (e.g. waiting for cheap fees) do not block the claim: a refund that lands while
     // waiting for the refill raises lowSince by its escrow, so it is never mistaken for the refill
@@ -1238,7 +1249,7 @@ for (;;) {
     const reserve = reserveFor(o.escrow);
     const openFeeO = openFeeEst(o.escrow, mult, refundFee);
     if (avail < o.escrow + openFeeO + reserve) { logEvery("afford", 600, `escrow ${o.escrow} + open fee ~${openFeeO.toFixed(2)} + refund reserve ${reserve.toFixed(2)} > available ${avail.toFixed(3)} — waiting`); await sleep(60); continue; }
-    log(`plan: fees ${mult != null ? mult.toFixed(1) + "x" : "?"} (${mode.name}), free ${free.toFixed(2)} (held ${held.toFixed(2)} for ${running.size + st.pending.length} channel(s)), escrow ${o.escrow} (target ${target}, max ${affordMax}), open fee ~${openFeeO.toFixed(2)}, refund reserve ${reserve.toFixed(2)} (refund fee ~${refundFee.toFixed(3)}), spent since refill ${spentSince.toFixed(2)}, refills 24h ${st.claims.length}/${MAX_CLAIMS_24H}, refund queue ${st.pending.length}`);
+    log(`plan: fees ${mult != null ? mult.toFixed(1) + "x" : "?"} (${mode.name}), free ${free.toFixed(2)} (held ${held.toFixed(2)} for ${running.size} running channel(s)), escrow ${o.escrow} (target ${target}, max ${affordMax}), open fee ~${openFeeO.toFixed(2)}, refund reserve ${reserve.toFixed(2)} (refund fee ~${refundFee.toFixed(3)}), spent since refill ${spentSince.toFixed(2)}, refills 24h ${st.claims.length}/${MAX_CLAIMS_24H}, refund queue ${st.pending.length}`);
     const startBlock = await head();
     lastStart = Date.now();
     session(o, plan, reserve, startBlock);   // not awaited: runs next to the others
