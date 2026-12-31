@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.5.4.2 — 2026-12-31 (loop v10.4.2)
+- `finalize` channel yang sedang settling tidak lagi menahan refund lain di antrean. Biayanya ±5x timeout (±7,4 FLOP di 100x) dan tidak mengembalikan escrow, jadi hanya dijalankan kalau ≤ `FINALIZE_MAX_FEE` (default 1 FLOP).
+- Notifikasi "Send ~8.9 FLOP" untuk finalize yang merugikan dihapus.
+- Diuji dengan simulasi antrean refund; belum diuji di chain.
+
 ## 1.5.4.1 — 2026-12-29 (loop v10.4.1)
 Perbaikan deadlock saldo kecil.
 - Channel di antrean refund tidak lagi menahan cadangan 0,8 FLOP per channel. Refund hanya dikirim kalau hasilnya lebih besar dari fee, jadi tidak perlu cadangan. Di v10.4, audit doctor yang memasukkan banyak channel ke antrean membuat loop tidak pernah bisa membuka sesi.

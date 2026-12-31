@@ -45,7 +45,7 @@ import { readFileSync, writeFileSync, appendFileSync, existsSync, unlinkSync, re
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { homedir } from "node:os";
 
-const VERSION = "v10.4.1";
+const VERSION = "v10.4.2";
 const HOME = homedir();
 const AGENT_DIR = process.env.FLOP_AGENT_DIR || `${HOME}/.flop-agent`;
 // ---------- settings ----------
@@ -634,14 +634,24 @@ async function inspectQueued(id) {
   return { kind: "done" };
 }
 // refund all due channels in as few transactions as possible
+// v10.4.2: finalize costs ~5x a timeout and returns nothing to us → only when it is cheap
+const FINALIZE_MAX_FEE = Number(E("FINALIZE_MAX_FEE", "1"));
 async function refundDue(due) {
   const mult = await feeMultiplier();
   if (mult != null && mult > MAX_FEE_MULT) {
     logEvery("refund-fee", 600, `refund queue: ${due.length} channel(s) can be refunded (${due.reduce((a, d) => a + d.esc, 0).toFixed(2)} FLOP), but fee multiplier is ${mult.toFixed(1)}x > ${MAX_FEE_MULT}x — waiting`);
     return;
   }
-  // finalize first (they unblock settled payments), then the biggest escrows
-  let pick = [...due].sort((a, b) => (b.method === "finalize") - (a.method === "finalize") || b.esc - a.esc);
+  // finalize on its own and only when cheap, so that it never blocks the refunds behind it; then the biggest escrows
+  const fin = due.find((d) => d.method === "finalize");
+  let finOk = false;
+  if (fin) {
+    const ff = toF((await api.tx.computeChannel.finalize(fin.id).paymentInfo(pair)).partialFee.toString());
+    finOk = ff <= FINALIZE_MAX_FEE && (await freeBal()) >= ff * 1.1;
+    if (!finOk) logEvery("fin-fee", 3600, `refund queue: finalize of ${fin.id.slice(0, 12)}… costs ~${ff.toFixed(3)} FLOP — waiting until it is ≤ ${FINALIZE_MAX_FEE} (no top-up needed)`);
+  }
+  let pick = finOk ? [fin] : due.filter((d) => d.method !== "finalize").sort((a, b) => b.esc - a.esc);
+  if (!pick.length) return;
   const single = Date.now() < (refundInfo._singleUntil || 0);
   pick = pick.slice(0, single ? 1 : REFUND_BATCH);
   const build = (list) => list.length === 1 ? api.tx.computeChannel[list[0].method](list[0].id)
@@ -1127,7 +1137,7 @@ if (scanFrom) {
 st.inflight = [];
 saveState(st);
 log(`start ${VERSION} — wallet ${ME}, faucet ${FAUCET}, via ${VIA}${VIA !== "force" ? ` (offers: ${INDEXER})` : ""}, tracker ${TRACKER_URL ? "on" : "off"}, refund batch ${REFUND_BATCH}, ${PARALLEL} parallel (≥${STAGGER_S}s apart, one per miner), models ${MODEL_ONLY.length ? `only ${MODEL_ONLY.join(", ")}` : MODEL_RANK.join(" > ") || "any"}, escrow ≈${Math.round(ESCROW_FRAC * 100)}% of balance (floor ${ESCROW_MIN}/${FLOOR_MID}/${FLOOR_HIGH} by fee mode, cap ${ESCROW_MAX}), reserve ≥${RESERVE} per session, max fee ${MAX_FEE_MULT}x, session timeout ${SESSION_TIMEOUT}s, ${MAX_CLAIMS_24H} refills/24h`);
-log(`v10.4.1: ${TURNS > 1 && HAUL_AT_START ? (() => { const H = haul(), g = gnTurn(CONTEXT.maxChars / CHARS_PER_TOKEN + Number(MAX_TOKENS)); return `LONG-HAUL ${H.min}–${H.max} turns per session (≈${(g / 1e6).toFixed(2)}M Gn/turn → ${(g * 2e-8).toFixed(3)} voucher/turn), escrow = Gn × 2e-8 × 1.05 (cap ${H.escrowCap}), ${H.secPerTurn}s/turn · config ${existsSync(HAUL_FILE) ? HAUL_FILE : "env"} · `; })() : ""}${TURNS > 1 ? `${TURNS}-turn long sessions (one channel each, ${SAME ? `same ~${Math.round(CONTEXT.maxChars / CHARS_PER_TOKEN / 1000)}K-token prompt every turn ≈ ${(TURNS * gnTurn(CONTEXT.maxChars / CHARS_PER_TOKEN + Number(MAX_TOKENS)) / 1e6).toFixed(1)}M Gn` : "chat follow-ups"}, escrow ${LONG_ESCROW}–${LONG_ESCROW_MAX}, timeout ${LONG_TIMEOUT}s)` : "single-turn sessions"}, ${TASKS.length} tasks${process.env.LOOP_PROMPTS_FILE ? " (own file)" : ""} + context ${CONTEXT.source} (${CONTEXT.chunks.length} excerpt(s), ≤${CONTEXT.maxChars || 0} chars), max ${MAX_TOKENS} output tokens (floor ${MIN_TOKENS}), Gn cap/session ${GN_CAP_SESSION || "off"}, /no_think ${NO_THINK ? "on" : "off"}, escrow mode ${ESCROW_MODE} (faucet rule seen: ${st.faucetRule || "escrow"})`);
+log(`v10.4.2: ${TURNS > 1 && HAUL_AT_START ? (() => { const H = haul(), g = gnTurn(CONTEXT.maxChars / CHARS_PER_TOKEN + Number(MAX_TOKENS)); return `LONG-HAUL ${H.min}–${H.max} turns per session (≈${(g / 1e6).toFixed(2)}M Gn/turn → ${(g * 2e-8).toFixed(3)} voucher/turn), escrow = Gn × 2e-8 × 1.05 (cap ${H.escrowCap}), ${H.secPerTurn}s/turn · config ${existsSync(HAUL_FILE) ? HAUL_FILE : "env"} · `; })() : ""}${TURNS > 1 ? `${TURNS}-turn long sessions (one channel each, ${SAME ? `same ~${Math.round(CONTEXT.maxChars / CHARS_PER_TOKEN / 1000)}K-token prompt every turn ≈ ${(TURNS * gnTurn(CONTEXT.maxChars / CHARS_PER_TOKEN + Number(MAX_TOKENS)) / 1e6).toFixed(1)}M Gn` : "chat follow-ups"}, escrow ${LONG_ESCROW}–${LONG_ESCROW_MAX}, timeout ${LONG_TIMEOUT}s)` : "single-turn sessions"}, ${TASKS.length} tasks${process.env.LOOP_PROMPTS_FILE ? " (own file)" : ""} + context ${CONTEXT.source} (${CONTEXT.chunks.length} excerpt(s), ≤${CONTEXT.maxChars || 0} chars), max ${MAX_TOKENS} output tokens (floor ${MIN_TOKENS}), Gn cap/session ${GN_CAP_SESSION || "off"}, /no_think ${NO_THINK ? "on" : "off"}, escrow mode ${ESCROW_MODE} (faucet rule seen: ${st.faucetRule || "escrow"})`);
 try {   // v10.2: warn when the flop CLI differs from the tested one (a CLI update can change --via or the JSON output)
   const cliV = (execSync("flop --version 2>/dev/null", { shell: "/bin/zsh" }).toString().match(/\d+\.\d+\.\d+/) || [])[0];
   if (cliV && cliV !== TESTED_CLI) log(`note: flop CLI ${cliV} differs from the tested ${TESTED_CLI} — if sessions fail oddly: npm i -g @flop-labs/cli@${TESTED_CLI}`);
