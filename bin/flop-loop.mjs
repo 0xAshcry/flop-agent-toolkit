@@ -881,7 +881,7 @@ function runSession(o, prompt, tag) {
       const runS = turns * H.secPerTurn + 1800;   // turns + the allowance wait before close
       const job = { rpc: RPC, miner: o.miner, endpoint: o.endpoint, model: o.model, escrow: o.escrow, prompt, turns, haulMin: haulOn ? H.min : 0,
         maxTokens: Number(o.tokens || MAX_TOKENS), maxFeeMult: MAX_FEE_MULT, indexer: INDEXER || undefined, same: SAME,
-        escrowMax: haulOn ? o.escrow : lastShot ? Math.max(o.escrow, plan.maxEscrow) : Math.max(o.escrow, LONG_ESCROW_MAX), estGnSession: SAME ? turns * gnTurn(prompt.length / CHARS_PER_TOKEN + Number(o.tokens || MAX_TOKENS)) : 0,
+        escrowMax: haulOn ? o.escrow : o.lastShotMax ? Math.max(o.escrow, o.lastShotMax) : Math.max(o.escrow, LONG_ESCROW_MAX), estGnSession: SAME ? turns * gnTurn(prompt.length / CHARS_PER_TOKEN + Number(o.tokens || MAX_TOKENS)) : 0,
         capWaitS: Number(E("LONG_CAP_WAIT_S", "120")),
         windowSeconds: haulOn ? Math.min(4 * 3600, Math.max(Number(E("LONG_WINDOW_S", "3600")), Math.round(runS * 1.3))) : Number(E("LONG_WINDOW_S", "3600")), minOfferWindowSeconds: Number(E("LONG_MIN_OFFER_S", "2400")), maxLockSeconds: 4 * 3600,
         journalDir: `${AGENT_DIR}/long-journal/${runId}`, runId, followups: FOLLOWUPS.map((f) => (NO_THINK && /qwen/i.test(o.model) ? `${f} /no_think` : f)) };
@@ -1270,6 +1270,7 @@ for (;;) {
     const plan = { escrow: Math.max(floor, Math.round(escrowPlan * 100) / 100), maxEscrow: affordMax, floor };
     const o = await pickOffer(st, plan, busy);
     if (!o) { logEvery("nooffer", 600, `no ready miner for escrow ${plan.escrow}–${plan.maxEscrow} FLOP right now (${busy.size} in use) — retry in ${busy.size ? 30 : 120}s`); await sleep(busy.size ? 30 : 120); continue; }
+    if (lastShot) o.lastShotMax = affordMax;   // the worker may not top up beyond what the wallet can pay
     const reserve = reserveFor(o.escrow);
     const openFeeO = openFeeEst(o.escrow, mult, refundFee);
     if (avail < o.escrow + openFeeO + reserve) { logEvery("afford", 600, `escrow ${o.escrow} + open fee ~${openFeeO.toFixed(2)} + refund reserve ${reserve.toFixed(2)} > available ${avail.toFixed(3)} — waiting`); await sleep(60); continue; }
