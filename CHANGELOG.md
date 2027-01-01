@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.5.4.3 — 2027-01-02 (loop v10.4.3)
+- `LAST_SHOT=1` (default mati): kalau faucet meminta sesi berbayar dulu dan cadangan normal membuat sesi itu mustahil, loop membuka **satu** sesi minimum (0,52 FLOP) hampir tanpa cadangan, begitu fee cukup rendah. Long-haul dimatikan untuk sesi itu. Risiko: kalau miner gagal, escrow terkunci sampai fee turun.
+- Log menunjukkan di fee multiplier berapa sesi itu bisa dibuka.
+- Loop tidak lagi bergantung pada catatan jawaban faucet untuk keluar dari mode menunggu refill.
+- Diuji dengan simulasi keputusan; belum diuji di chain.
+
 ## 1.5.4.2 — 2026-12-31 (loop v10.4.2)
 - `finalize` channel yang sedang settling tidak lagi menahan refund lain di antrean. Biayanya ±5x timeout (±7,4 FLOP di 100x) dan tidak mengembalikan escrow, jadi hanya dijalankan kalau ≤ `FINALIZE_MAX_FEE` (default 1 FLOP).
 - Notifikasi "Send ~8.9 FLOP" untuk finalize yang merugikan dihapus.

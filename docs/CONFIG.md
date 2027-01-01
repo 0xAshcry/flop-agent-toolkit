@@ -93,6 +93,7 @@ Fee buka channel diukur dari sesi sebelumnya (saldo turun dikurangi escrow) dan 
 | `LONG_PROMPT` | `same` | v10.1: `same` = prompt penuh yang sama tiap turn; `chat` = pertanyaan lanjutan |
 | `LONG_PROMPT_CHARS` | `110000` | Panjang prompt mode `same` (≈ chars/3,6 token). Jaga di bawah batas konteks model (Qwen3-14B 40.960 token). |
 | `LONG_ESCROW` / `LONG_ESCROW_MAX` | `0.52` / `1` | Escrow mode long; miner dengan minimum offer di atas MAX dilewati |
+| `LAST_SHOT` / `LAST_SHOT_RESERVE` | `0` / `0.02` | v10.4.3: `1` = buka satu sesi minimum hampir tanpa cadangan untuk membuka syarat refill faucet. Kalau sesi gagal, escrow-nya terkunci sampai fee turun. |
 | `FINALIZE_MAX_FEE` | `1` | v10.4.2: biaya maksimum (FLOP) untuk `finalize` channel yang sedang settling. |
 | `FLOP_DOCTOR_URL` | `https://flop-miner-doctor.vercel.app` | v10.4: feed publik flop-miner-doctor (ide dari flop_farmOS by @frianowzki). Dipakai untuk melewati miner penuh, ranking OPTIMAL/READY, batas turn dari `channelCeilingGn`, dan audit agent (refill gate, channel macet). `""` = mati. |
 | `HAUL_MODE` | `short` | v10.4: `volume` = 12–48 turn (profil `volume` di haul.json). v10.3: `long` = long-haul. Jumlah turn per sesi direncanakan per offer: `min(maxTurns offer, max_turns, yang bisa dibiayai saldo)`. Bisa juga lewat `~/.flop-agent/haul.json` (`"mode": "long"`). Ganti mode perlu restart. |

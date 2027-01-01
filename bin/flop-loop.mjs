@@ -45,7 +45,7 @@ import { readFileSync, writeFileSync, appendFileSync, existsSync, unlinkSync, re
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { homedir } from "node:os";
 
-const VERSION = "v10.4.2";
+const VERSION = "v10.4.3";
 const HOME = homedir();
 const AGENT_DIR = process.env.FLOP_AGENT_DIR || `${HOME}/.flop-agent`;
 // ---------- settings ----------
@@ -74,6 +74,11 @@ const STOP_PCT = Number(E("STOP_PCT", "0"));            // optional extra pause 
 // (re-read every loop; see docs/CONFIG.md) or in env (HAUL_MODE, HAUL_MIN_TURNS, HAUL_MAX_TURNS, …).
 // voucher = min(escrow, Gn × 2e-8), so a long-haul escrow is sized to the voucher it can earn (+5%).
 const HAUL_FILE = E("HAUL_FILE", `${AGENT_DIR}/haul.json`);
+// v10.4.3: LAST_SHOT=1 — when the faucet wants a paid session first and the normal reserve makes that impossible,
+// open ONE minimum session with almost no reserve (if it fails, its escrow stays locked until fees drop)
+const LAST_SHOT = E("LAST_SHOT", "0") === "1";
+const LAST_SHOT_RESERVE = Number(E("LAST_SHOT_RESERVE", "0.02"));
+let lastShot = false;
 function haul() {
   let f = {};
   try { f = JSON.parse(readFileSync(HAUL_FILE, "utf8")); } catch {}
@@ -82,7 +87,7 @@ function haul() {
   const l = (mode === "volume" ? (f.volume || { min_turns: 12, max_turns: 48 }) : f.long) || {};
   const num = (v, d) => (Number.isFinite(Number(v)) && v !== "" && v != null ? Number(v) : Number(d));
   return {
-    on: mode === "long" || mode === "volume", mode,
+    on: !lastShot && (mode === "long" || mode === "volume"), mode,
     min: Math.max(2, num(l.min_turns, E("HAUL_MIN_TURNS", "20"))),
     max: Math.min(1024, Math.max(2, num(l.max_turns, E("HAUL_MAX_TURNS", "400")))),
     secPerTurn: Math.max(3, num(l.sec_per_turn, E("HAUL_SEC_PER_TURN", "20"))),
@@ -876,7 +881,7 @@ function runSession(o, prompt, tag) {
       const runS = turns * H.secPerTurn + 1800;   // turns + the allowance wait before close
       const job = { rpc: RPC, miner: o.miner, endpoint: o.endpoint, model: o.model, escrow: o.escrow, prompt, turns, haulMin: haulOn ? H.min : 0,
         maxTokens: Number(o.tokens || MAX_TOKENS), maxFeeMult: MAX_FEE_MULT, indexer: INDEXER || undefined, same: SAME,
-        escrowMax: haulOn ? o.escrow : Math.max(o.escrow, LONG_ESCROW_MAX), estGnSession: SAME ? turns * gnTurn(prompt.length / CHARS_PER_TOKEN + Number(o.tokens || MAX_TOKENS)) : 0,
+        escrowMax: haulOn ? o.escrow : lastShot ? Math.max(o.escrow, plan.maxEscrow) : Math.max(o.escrow, LONG_ESCROW_MAX), estGnSession: SAME ? turns * gnTurn(prompt.length / CHARS_PER_TOKEN + Number(o.tokens || MAX_TOKENS)) : 0,
         capWaitS: Number(E("LONG_CAP_WAIT_S", "120")),
         windowSeconds: haulOn ? Math.min(4 * 3600, Math.max(Number(E("LONG_WINDOW_S", "3600")), Math.round(runS * 1.3))) : Number(E("LONG_WINDOW_S", "3600")), minOfferWindowSeconds: Number(E("LONG_MIN_OFFER_S", "2400")), maxLockSeconds: 4 * 3600,
         journalDir: `${AGENT_DIR}/long-journal/${runId}`, runId, followups: FOLLOWUPS.map((f) => (NO_THINK && /qwen/i.test(o.model) ? `${f} /no_think` : f)) };
@@ -1137,7 +1142,7 @@ if (scanFrom) {
 st.inflight = [];
 saveState(st);
 log(`start ${VERSION} — wallet ${ME}, faucet ${FAUCET}, via ${VIA}${VIA !== "force" ? ` (offers: ${INDEXER})` : ""}, tracker ${TRACKER_URL ? "on" : "off"}, refund batch ${REFUND_BATCH}, ${PARALLEL} parallel (≥${STAGGER_S}s apart, one per miner), models ${MODEL_ONLY.length ? `only ${MODEL_ONLY.join(", ")}` : MODEL_RANK.join(" > ") || "any"}, escrow ≈${Math.round(ESCROW_FRAC * 100)}% of balance (floor ${ESCROW_MIN}/${FLOOR_MID}/${FLOOR_HIGH} by fee mode, cap ${ESCROW_MAX}), reserve ≥${RESERVE} per session, max fee ${MAX_FEE_MULT}x, session timeout ${SESSION_TIMEOUT}s, ${MAX_CLAIMS_24H} refills/24h`);
-log(`v10.4.2: ${TURNS > 1 && HAUL_AT_START ? (() => { const H = haul(), g = gnTurn(CONTEXT.maxChars / CHARS_PER_TOKEN + Number(MAX_TOKENS)); return `LONG-HAUL ${H.min}–${H.max} turns per session (≈${(g / 1e6).toFixed(2)}M Gn/turn → ${(g * 2e-8).toFixed(3)} voucher/turn), escrow = Gn × 2e-8 × 1.05 (cap ${H.escrowCap}), ${H.secPerTurn}s/turn · config ${existsSync(HAUL_FILE) ? HAUL_FILE : "env"} · `; })() : ""}${TURNS > 1 ? `${TURNS}-turn long sessions (one channel each, ${SAME ? `same ~${Math.round(CONTEXT.maxChars / CHARS_PER_TOKEN / 1000)}K-token prompt every turn ≈ ${(TURNS * gnTurn(CONTEXT.maxChars / CHARS_PER_TOKEN + Number(MAX_TOKENS)) / 1e6).toFixed(1)}M Gn` : "chat follow-ups"}, escrow ${LONG_ESCROW}–${LONG_ESCROW_MAX}, timeout ${LONG_TIMEOUT}s)` : "single-turn sessions"}, ${TASKS.length} tasks${process.env.LOOP_PROMPTS_FILE ? " (own file)" : ""} + context ${CONTEXT.source} (${CONTEXT.chunks.length} excerpt(s), ≤${CONTEXT.maxChars || 0} chars), max ${MAX_TOKENS} output tokens (floor ${MIN_TOKENS}), Gn cap/session ${GN_CAP_SESSION || "off"}, /no_think ${NO_THINK ? "on" : "off"}, escrow mode ${ESCROW_MODE} (faucet rule seen: ${st.faucetRule || "escrow"})`);
+log(`v10.4.3: ${TURNS > 1 && HAUL_AT_START ? (() => { const H = haul(), g = gnTurn(CONTEXT.maxChars / CHARS_PER_TOKEN + Number(MAX_TOKENS)); return `LONG-HAUL ${H.min}–${H.max} turns per session (≈${(g / 1e6).toFixed(2)}M Gn/turn → ${(g * 2e-8).toFixed(3)} voucher/turn), escrow = Gn × 2e-8 × 1.05 (cap ${H.escrowCap}), ${H.secPerTurn}s/turn · config ${existsSync(HAUL_FILE) ? HAUL_FILE : "env"} · `; })() : ""}${TURNS > 1 ? `${TURNS}-turn long sessions (one channel each, ${SAME ? `same ~${Math.round(CONTEXT.maxChars / CHARS_PER_TOKEN / 1000)}K-token prompt every turn ≈ ${(TURNS * gnTurn(CONTEXT.maxChars / CHARS_PER_TOKEN + Number(MAX_TOKENS)) / 1e6).toFixed(1)}M Gn` : "chat follow-ups"}, escrow ${LONG_ESCROW}–${LONG_ESCROW_MAX}, timeout ${LONG_TIMEOUT}s)` : "single-turn sessions"}, ${TASKS.length} tasks${process.env.LOOP_PROMPTS_FILE ? " (own file)" : ""} + context ${CONTEXT.source} (${CONTEXT.chunks.length} excerpt(s), ≤${CONTEXT.maxChars || 0} chars), max ${MAX_TOKENS} output tokens (floor ${MIN_TOKENS}), Gn cap/session ${GN_CAP_SESSION || "off"}, /no_think ${NO_THINK ? "on" : "off"}, escrow mode ${ESCROW_MODE} (faucet rule seen: ${st.faucetRule || "escrow"})`);
 try {   // v10.2: warn when the flop CLI differs from the tested one (a CLI update can change --via or the JSON output)
   const cliV = (execSync("flop --version 2>/dev/null", { shell: "/bin/zsh" }).toString().match(/\d+\.\d+\.\d+/) || [])[0];
   if (cliV && cliV !== TESTED_CLI) log(`note: flop CLI ${cliV} differs from the tested ${TESTED_CLI} — if sessions fail oddly: npm i -g @flop-labs/cli@${TESTED_CLI}`);
@@ -1203,23 +1208,32 @@ for (;;) {
       : mult >= LOW_FEE ? { name: "mid", floor: FLOOR_MID, resFrac: 0.2 }
       : { name: "low", floor: ESCROW_MIN, resFrac: 0.15 };
     const minMode = escrowMinMode() || TURNS > 1;   // v10.1: long sessions use a small escrow (vouchers follow Gn, not escrow)
-    const floor = TURNS > 1 ? LONG_ESCROW : minMode ? ESCROW_MIN : Math.max(ESCROW_MIN, mode.floor);
+    let floor = TURNS > 1 ? LONG_ESCROW : minMode ? ESCROW_MIN : Math.max(ESCROW_MIN, mode.floor);
     // balance guard: keep a refund fee for every channel that may still need one (running, queued, the new one)
     const refundFee = await refundFeeEst();
-    const keepEach = Math.max(RESERVE, REFUND_KEEP_X * refundFee);
+    let keepEach = Math.max(RESERVE, REFUND_KEEP_X * refundFee);
     const reserveFor = () => keepEach;
     const held = keepEach * running.size;   // v10.4.1: queued refunds pay for themselves; reserving for them locked the wallet
     const avail = free - held;
-    const target0 = minMode ? floor : Math.min(ESCROW_MAX, Math.max(floor, Math.round(free * ESCROW_FRAC * 100) / 100));
+    let target0 = minMode ? floor : Math.min(ESCROW_MAX, Math.max(floor, Math.round(free * ESCROW_FRAC * 100) / 100));
     // v10.3: in long-haul the offer picker sizes the escrow (up to the balance and HAUL escrow cap)
-    const openFee = openFeeEst(target0, mult, refundFee);
-    const affordMax = Math.floor((avail - keepEach - openFee) * 100) / 100;
-    const target = target0;
-    const escrowPlan = Math.min(target, affordMax);
+    let openFee = openFeeEst(target0, mult, refundFee);
+    let affordMax = Math.floor((avail - keepEach - openFee) * 100) / 100;
+    let escrowPlan = Math.min(target0, affordMax);
     const spentSince = st.spentSinceClaim || 0;
-    const cantAfford = escrowPlan < floor;
+    let cantAfford = escrowPlan < floor;
     // v10.4.1: the faucet wants a paid session first (403 agent_spend_missing) — waiting for a refill would never end
-    const mustSpend = (st.faucet?.needSpend || (st.grants || []).length > 0) && st.faucet?.state !== "claimed" && spentSince * MINER_SHARE < REFILL_MIN_PAID;
+    const mustSpend = st.faucet?.state !== "claimed" && spentSince * MINER_SHARE < REFILL_MIN_PAID;
+    lastShot = false;
+    if (LAST_SHOT && cantAfford && mustSpend && running.size === 0) {
+      const f0 = LONG_ESCROW, fee0 = openFeeEst(f0, mult, refundFee);
+      const max0 = Math.floor((avail - LAST_SHOT_RESERVE - fee0) * 100) / 100;
+      if (max0 >= f0) {
+        lastShot = true; floor = target0 = escrowPlan = f0; keepEach = LAST_SHOT_RESERVE; openFee = fee0; affordMax = max0; cantAfford = false;
+        logEvery("lastshot", 600, `last shot: one ${f0} FLOP session to open the refill gate (fees ${mult?.toFixed(1)}x, open ~${fee0.toFixed(2)}, free ${free.toFixed(2)})`);
+      } else logEvery("lastshot-wait", 1800, `last shot waits for lower fees: needs ${(f0 + LAST_SHOT_RESERVE + fee0).toFixed(2)} FLOP, free ${free.toFixed(2)} (now ${mult?.toFixed(1)}x, possible at ~${(Math.max(0, avail - LAST_SHOT_RESERVE - f0) / fee0 * (mult || 0)).toFixed(0)}x)`);
+    }
+    const target = target0;
     if (st.lowSince != null && mustSpend && !cantAfford) {
       st.lowSince = null; saveState(st);
       log(`resuming without a refill: the faucet needs ≥ ${REFILL_MIN_PAID} FLOP paid to a miner first, and one session is affordable now (max escrow ${affordMax})`);
